@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: mandateguard-demo
+    name: mandate-guard
     runtime: node
     plan: free
     buildCommand: npm ci --include=dev && npm --prefix web ci --include=dev && npm run build:web

@@ -1,6 +1,7 @@
 // server/src/index.js
 import express from 'express';
 import { z } from 'zod';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import config from './config.js';
@@ -52,6 +53,20 @@ app.post('/api/auth/login', authLimiter, asyncHandler(async (req, res) => {
   try { const session = await auth.login({ email: parsed.data.email, password: parsed.data.password });
     res.setHeader('Set-Cookie', sessionCookies(session)); return res.json({ user: session.user });
   } catch (error) { if (error instanceof AuthError) return res.status(error.status).json({ error: { code: error.code, message: error.message } }); throw error; }
+}));
+app.post('/api/auth/demo', authLimiter, asyncHandler(async (req, res) => {
+  if (!config.DEMO_MODE) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Not found.' } });
+  if (req.auth) return res.json({ user: { user_id: req.auth.user_id, workspace_id: req.auth.workspace_id, role: req.auth.role } });
+  const origin = req.get('origin');
+  if (origin && origin !== new URL(config.APP_BASE_URL).origin) {
+    return res.status(403).json({ error: { code: 'ORIGIN_REJECTED', message: 'Open MandateGuard directly to start a demo workspace.' } });
+  }
+  const session = await auth.register({
+    email: `visitor-${randomBytes(16).toString('hex')}@demo.invalid`,
+    password: randomBytes(32).toString('base64url'),
+  });
+  res.setHeader('Set-Cookie', sessionCookies(session));
+  return res.status(201).json({ user: { user_id: session.user.user_id, workspace_id: session.user.workspace_id, role: session.user.role } });
 }));
 app.get('/api/auth/me', (req, res) => req.auth ? res.json({ user: { user_id: req.auth.user_id, email: req.auth.email, workspace_id: req.auth.workspace_id, role: req.auth.role } })
   : res.status(401).json({ error: { code: 'AUTH_REQUIRED', message: 'Sign in to continue.' } }));
