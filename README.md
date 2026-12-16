@@ -45,9 +45,17 @@ Node.js 20+, Express, better-sqlite3, Zod, React 19, TypeScript, Vite, Tailwind 
 3. For live marketplace search, set `CHANNEL3_API_KEY`. Set `INCLUDE_DEMO_LISTINGS=true` only when you want curated demo listings available.
 4. To exercise payment, configure a PayPal developer Sandbox app and buyer account, then set `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, and `PAYPAL_BUSINESS_EMAIL`.
 5. Build the web console with `npm run build:demo`, then run `npm start`; or run backend and Vite together with `npm run dev`.
-6. Open `http://localhost:3000/app/` after the build, or `http://localhost:5173/app/` in development. Create and confirm a profile before running a protected search. To allow the sample demo-store product, include `acme.localhost` in approved websites.
+6. Open `http://localhost:3000/app/` after the build, or `http://localhost:5173/app/` in development. Register a personal account, then create and confirm a profile before running a protected search. To allow the sample demo-store product, include `acme.localhost` in approved websites.
 
-The server binds to `127.0.0.1` by default. It uses a shared `local-user` identity and does not issue or validate API keys. Keep it on a trusted development machine; do not expose it publicly. Setting `HOST` to a non-local address makes it reachable over the network and should only be done behind an authentication layer. `MG_API_KEY` shown in examples is for a deployment that supplies its own authentication layer.
+Authentication uses server-side SQLite sessions. Passwords are scrypt hashed; session cookies are HttpOnly, SameSite=Lax, Secure in production, and expire after seven days. State-changing authenticated requests require the CSRF cookie/header pair. Personal workspace ownership is applied by the database helpers using the authenticated request context. Authentication and direct API isolation are not optional frontend checks.
+
+## Temporary Render demo
+
+This repository includes a **temporary, free Render demo** that uses SQLite on the ephemeral filesystem. It is for a portfolio walkthrough only; records may disappear after a restart or redeploy. Do not enter real customer details or sensitive personal information. The demo is not production-ready and PayPal is restricted to Sandbox.
+
+To deploy, connect `https://github.com/AkshatSharma-cs/mandateguard` to Render as a **Blueprint** using the root `render.yaml`, then apply the single free Node web service. It builds with `npm ci && npm run build:web`, starts with `npm start`, and checks `/api/health`. The Blueprint sets `NODE_ENV=production`, both explicit SQLite demo flags, and `DB_PATH=/tmp/mandateguard-demo.sqlite`; it does not add a persistent disk or import the local SQLite file. Add Sandbox PayPal credentials only if you want to exercise the Sandbox checkout. LLM and Channel3 credentials are optional.
+
+The production safety guard still rejects SQLite unless both `DEMO_MODE=true` and `ALLOW_EPHEMERAL_SQLITE_DEMO=true` are set. Demo mode also rejects a non-Sandbox PayPal URL. See [architecture and migration notes](docs/architecture.md) for the separate PostgreSQL status and unmapped legacy records.
 
 ## Browser companion
 
@@ -64,7 +72,7 @@ Run automated tests with `npm test`. Run the attack demonstration in replay mode
 
 ## Limitations
 
-The integrated payment path is Sandbox only. Marketplace coverage depends on Channel3 and retailer offers, and external price or availability may change. Page evaluation checks what the page claims; it does not control the retailer's checkout. The unprotected comparison agent can vary between runs, and the security suite is demonstrative rather than a general security evaluation. The local API has no customer authentication or identity isolation. Usage-based API pricing is a hypothesis, not a validated business model.
+The integrated payment path is Sandbox only. Marketplace coverage depends on Channel3 and retailer offers, and external price or availability may change. Page evaluation checks what the page claims; it does not control the retailer's checkout. The comparison agent can vary between runs, and the security suite is demonstrative rather than a general security evaluation. PostgreSQL persistence and production deployment remain unimplemented. Usage-based API pricing is a hypothesis, not a validated business model.
 
 ## License
 

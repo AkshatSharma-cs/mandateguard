@@ -15,6 +15,7 @@ import { buildUnprofiledTask, parseTaskInstruction, profileLimitsSchema } from '
 import { createProfileService as makeProfileService, ProfileError } from '../mandate/profiles.js';
 import { crossCheckInstructionAmount } from '../llm/mandateParser.js';
 import { checkoutBoundary, checkoutBoundaryError } from '../payments/checkoutBoundary.js';
+import { currentUserId } from '../requestContext.js';
 
 export function createV1Router(overrides = {}) {
 const router = Router();
@@ -33,9 +34,8 @@ const searchProducts = overrides.searchProducts ?? defaultSearchProducts;
 const extractListing = overrides.extractListing ?? defaultExtractListing;
 const evaluate = overrides.evaluate ?? defaultEvaluate;
 const profileService = overrides.profileService ?? makeProfileService({ database, append, getMandate, listMandates, saveMandate });
-const consumeProposalRateLimit = overrides.consumeProposalRateLimit ?? ((now) => defaultConsumeRateLimit('proposal_creation:local-user', {
-  // This app has one shared local-user identity. A single persistent bucket
-  // keeps storage bounded while enforcing the limit across restarts/processes.
+const consumeProposalRateLimit = overrides.consumeProposalRateLimit ?? ((now) => defaultConsumeRateLimit(`proposal_creation:${currentUserId() ?? 'local-user'}`, {
+  // Keep the proposal-creation limit independent for each signed-in customer.
   limit: 60, windowMs: 60 * 60_000, now, database,
 }));
 const idSchema = z.object({ id: z.string().min(1).max(128) }).strict();
@@ -466,7 +466,7 @@ router.post('/proposals', asyncHandler(async (req, res) => {
   saveProposal(proposal);
   append({ actor: 'agent', event_type: 'PROPOSAL_CREATED', mandate_id: proposal.mandate_id, proposal_id: proposal.proposal_id,
     payload: { source: 'protected', evaluation_id: evaluation.evaluation_id, total_cents: proposal.total_cents, payment_mode } });
-  const appBase = String(process.env.APP_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '');
+  const appBase = String(process.env.APP_BASE_URL ?? process.env.RENDER_EXTERNAL_URL ?? 'http://localhost:3000').replace(/\/$/, '');
   const disclosure = proposal.simulated ? `PayPal sandbox simulation. MandateGuard created a sandbox order for this product. Nothing is purchased from ${evaluation.observation.domain} and no real money moves.` : null;
   return res.status(existing ? 200 : 201).json({ proposal: { ...proposal, disclosure }, console_url: `${appBase}/app/#/console` });
 }));

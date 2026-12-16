@@ -128,7 +128,7 @@ export async function createOrder({ proposal_id, items, currency, mode, sandbox_
   // The demo store is the merchant and its configured Sandbox business account receives this payment; no real purchase or shipment occurs.
 
   if (mode === 'redirect') {
-    const appBase = (process.env.APP_BASE_URL || '').replace(/\/+$/, '');
+    const appBase = (process.env.APP_BASE_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
     body.payment_source = {
       paypal: {
         experience_context: {

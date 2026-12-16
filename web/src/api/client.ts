@@ -13,9 +13,11 @@ type AgentStreamEvent = { type: string; data: Record<string, unknown> };
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
+    const csrf = document.cookie.split('; ').find((entry) => entry.startsWith('mg_csrf='))?.slice('mg_csrf='.length);
     response = await fetch(path, {
       ...init,
-      headers: { ...(init.body ? { 'content-type': 'application/json' } : {}), ...init.headers },
+      credentials: 'same-origin',
+      headers: { ...(init.body ? { 'content-type': 'application/json' } : {}), ...(csrf && ['POST', 'PUT', 'PATCH', 'DELETE'].includes((init.method ?? 'GET').toUpperCase()) ? { 'x-csrf-token': decodeURIComponent(csrf) } : {}), ...init.headers },
     });
   } catch {
     throw new ApiError('NETWORK_ERROR', 'The API could not be reached. Check the server connection and try again.', 0);

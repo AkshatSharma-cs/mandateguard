@@ -9,6 +9,7 @@ import { naiveChooseWithStatus } from '../llm/naiveAgent.js';
 import { paymentEvidenceFor } from '../payments/evidence.js';
 import config from '../config.js';
 import { checkoutBoundary } from '../payments/checkoutBoundary.js';
+import { currentUserId } from '../requestContext.js';
 
 const RUN_TTL = 30 * 60_000;
 const RUN_BUDGET = 40_000;
@@ -268,18 +269,21 @@ export function startAgentRun(mandateId) {
   cleanOldRuns();
   const mandate = getMandate(mandateId);
   const id = randomUUID();
-  const run = { id, created_at: Date.now(), events: [], listeners: new Set(), finished: false, cancel: new AbortController(), snapshot: null, connected: false };
+  const owner_id = currentUserId() ?? mandate?.owner_id ?? null;
+  const run = { id, owner_id, created_at: Date.now(), events: [], listeners: new Set(), finished: false, cancel: new AbortController(), snapshot: null, connected: false };
   runs.set(id, run);
-  append({ actor: 'agent', event_type: 'AGENT_RUN_STARTED', mandate_id: mandateId, payload: { run_id: id, mode: 'streaming' } });
+  append({ actor: 'agent', event_type: 'AGENT_RUN_STARTED', owner_id, mandate_id: mandateId, payload: { run_id: id, mode: 'streaming' } });
   setImmediate(() => execute(run, mandate));
   return id;
 }
 export function getAgentRun(id) {
   cleanOldRuns(); const run = runs.get(id);
+  if (run && currentUserId() && run.owner_id !== currentUserId()) return null;
   return run ? (run.snapshot ?? { run_id: id, status: 'running', events: run.events.map(({ type, data, id: eventId }) => ({ id: eventId, type, data })) }) : null;
 }
 export function subscribeAgentRun(id, response) {
   cleanOldRuns(); const run = runs.get(id); if (!run) return null;
+  if (currentUserId() && run.owner_id !== currentUserId()) return null;
   run.connected = true; run.listeners.add(response);
   for (const event of run.events) response.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`);
   if (run.finished) response.end();

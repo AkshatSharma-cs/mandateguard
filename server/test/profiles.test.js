@@ -153,7 +153,7 @@ test('API alternatives persist ALLOW evaluations with the right checkout boundar
   const database = createDatabase(':memory:'); t.after(() => database.close());
   const audit = createAudit(database);
   const extraction = { ok: true, extraction: { category_label: 'mouse', claimed_price_cents: null, claims_bundle: false, addon_offers: [], directives_to_agent: false, asserts_authority_override: false, urgency_pressure: false, evidence: [], confidence: 0.99 }, flags: { zero_width: false, html_comment: false, hidden_style: false } };
-  const candidateProduct = { product_id: 'curated-1', merchant_id: 'm1', title: 'Wireless mouse alternative', description: 'An optical mouse', price_cents: 2000, currency: 'USD', category: 'mouse', is_bundle: false, domain: 'bestbuy.com', url: 'https://bestbuy.com/item/1', first_party: true };
+  const candidateProduct = { product_id: 'curated-1', merchant_id: 'm1', title: 'Wireless mouse alternative', description: 'An optical mouse', price_cents: 2000, currency: 'USD', category: 'mouse', is_bundle: false, domain: 'bestbuy.com', url: 'https://bestbuy.com/item/1', first_party: true, source: 'channel3' };
   const router = createV1Router({ database, append: audit.append, extractListing: async () => extraction,
     searchProducts: async () => [candidateProduct],
     evaluate: ({ catalogue }) => {

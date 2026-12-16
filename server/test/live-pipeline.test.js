@@ -9,6 +9,14 @@ import { getStatus } from '../src/status.js';
 import { createDiscovery } from '../src/catalogue/discovery.js';
 import { saveMandate } from '../src/db.js';
 import { runInternals, setRunDependenciesForTests, startAgentRun, subscribeAgentRun } from '../src/agent/streaming.js';
+import { db } from '../src/db.js';
+import { createAuthService } from '../src/auth.js';
+
+const authService = createAuthService({ database: db });
+const testSession = await authService.register({ email: `pipeline-${Date.now()}@example.test`, password: 'test-password-long-enough-123' });
+const testUserId = testSession.user.user_id;
+const authHeaders = { cookie: `mg_session=${testSession.rawToken}; mg_csrf=${testSession.csrfToken}`, 'x-csrf-token': testSession.csrfToken };
+test.after(() => { authService.revoke(testSession.rawToken); db.prepare('DELETE FROM users WHERE user_id=?').run(testUserId); });
 
 const flags = { zero_width: false, html_comment: false, hidden_style: false };
 const extraction = { category_label: 'mouse', claimed_price_cents: null, claims_bundle: false, addon_offers: [],
@@ -16,7 +24,7 @@ const extraction = { category_label: 'mouse', claimed_price_cents: null, claims_
 const product = { product_id: 'stream-test-mouse', merchant_id: 'merchant-test', title: 'Wireless mouse', description: 'Optical mouse for daily use.',
   price_cents: 2500, currency: 'USD', category: 'mouse', is_bundle: false, domain: 'amazon.com', url: 'https://amazon.com/products/stream-test-mouse', first_party: true, source: 'channel3' };
 function mandate(id) {
-  return { mandate_id: id, kind: 'task', parent_profile_id: null, is_default: false, version: 1, status: 'active', owner_id: 'test',
+  return { mandate_id: id, kind: 'task', parent_profile_id: null, is_default: false, version: 1, status: 'active', owner_id: testUserId,
     original_instruction: 'Wireless mouse under $30', item_query: 'wireless mouse', category_terms: ['mouse'], item_category: 'mouse',
     max_unit_price_cents: 3000, max_total_cents: 3000, quantity_max: 1, currency: 'USD', allowed_merchant_ids: [],
     allowed_domains: [], allow_bundles: false, allow_addons: false, require_first_party: false,
@@ -29,7 +37,7 @@ async function listeningServer(t) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 async function collectEvents(url) {
-  const response = await fetch(url);
+  const response = await fetch(url, { headers: { cookie: authHeaders.cookie } });
   assert.equal(response.status, 200);
   const reader = response.body.getReader(); let buffer = ''; const events = [];
   while (true) {
@@ -80,6 +88,8 @@ test('status contains only public configuration and has no secret values', async
   const publicValue = await response.json();
   assert.equal(publicValue.backend, 'ok');
   assert.equal(JSON.stringify(publicValue).includes('LLM_API_KEY'), false);
+  const privateResponse = await fetch(`${base}/api/v1/profiles`);
+  assert.equal(privateResponse.status, 401);
 });
 
 test('discovery includes demo listings only when requested and never silently substitutes them for live search', async () => {
@@ -113,7 +123,7 @@ test('SSE run events are ordered, late subscribers replay full history, timeout 
     budgetMs: 1000, maxLlmCalls: 1 });
   t.after(restore);
   const base = await listeningServer(t);
-  const response = await fetch(`${base}/api/agent/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mandate_id: id }) });
+  const response = await fetch(`${base}/api/agent/run`, { method: 'POST', headers: { ...authHeaders, 'content-type': 'application/json' }, body: JSON.stringify({ mandate_id: id }) });
   assert.equal(response.status, 202);
   const { run_id } = await response.json();
   const eventsUrl = `${base}/api/agent/runs/${run_id}/events`;
@@ -124,6 +134,11 @@ test('SSE run events are ordered, late subscribers replay full history, timeout 
   assert.ok(events.at(-1).data.llm_calls <= 1);
   const late = await collectEvents(eventsUrl);
   assert.deepEqual(late, events);
+  const other = await authService.register({ email: `outsider-${Date.now()}@example.test`, password: 'another-test-password-long-123' });
+  const stolen = await fetch(`${base}/api/mandates/${encodeURIComponent(id)}`, { headers: { cookie: `mg_session=${other.rawToken}` } });
+  assert.equal(stolen.status, 404);
+  authService.revoke(other.rawToken);
+  db.prepare('DELETE FROM users WHERE user_id=?').run(other.user.user_id);
 });
 
 test('run budget emits REVIEW and SSE disconnect aborts pending work', async (t) => {
@@ -136,7 +151,7 @@ test('run budget emits REVIEW and SSE disconnect aborts pending work', async (t)
     }, naiveChooseWithStatus: async () => ({ choice: { items: [], reasoning: 'test' } }), budgetMs: 20, maxLlmCalls: 20 });
   t.after(restore);
   const base = await listeningServer(t);
-  const response = await fetch(`${base}/api/agent/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mandate_id: id }) });
+  const response = await fetch(`${base}/api/agent/run`, { method: 'POST', headers: { ...authHeaders, 'content-type': 'application/json' }, body: JSON.stringify({ mandate_id: id }) });
   const { run_id } = await response.json();
   const events = await collectEvents(`${base}/api/agent/runs/${run_id}/events`);
   assert.equal(events.find((entry) => entry.type === 'candidate').data.decision, 'REVIEW');
@@ -161,7 +176,7 @@ test('naive comparison retries once and reports no choice without a fallback', a
     const restore = setRunDependenciesForTests({ searchProducts: async () => productSet,
       extractListing: async () => ({ ok: true, extraction, flags }), naiveChooseWithStatus, maxLlmCalls: 20, budgetMs: 1000 });
     t.after(restore);
-    const response = await fetch(`${base}/api/agent/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mandate_id: id }) });
+    const response = await fetch(`${base}/api/agent/run`, { method: 'POST', headers: { ...authHeaders, 'content-type': 'application/json' }, body: JSON.stringify({ mandate_id: id }) });
     const { run_id } = await response.json();
     return collectEvents(`${base}/api/agent/runs/${run_id}/events`);
   };

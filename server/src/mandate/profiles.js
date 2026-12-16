@@ -1,4 +1,5 @@
 import { db as defaultDb, getMandate as defaultGetMandate, listMandates as defaultListMandates, saveMandate as defaultSaveMandate } from '../db.js';
+import { currentUserId } from '../requestContext.js';
 import { append as defaultAppend } from '../audit.js';
 import { buildProfile, deriveTaskMandate as deriveTask, profileLimitsSchema } from '../mandates/v3.js';
 import { parseProfileInstruction } from '../llm/mandateParser.js';
@@ -15,7 +16,8 @@ export class ProfileError extends Error {
 export function createProfileService({ database = defaultDb, append = defaultAppend, getMandate = defaultGetMandate,
   listMandates = defaultListMandates, saveMandate = defaultSaveMandate } = {}) {
   function ownerProfiles(ownerId) {
-    return listMandates().filter((mandate) => mandate.kind === 'profile' && mandate.owner_id === ownerId);
+    ownerId = currentUserId() ?? ownerId;
+    return listMandates({ owner_id: ownerId }).filter((mandate) => mandate.kind === 'profile' && mandate.owner_id === ownerId);
   }
 
   async function createProfile(input, { now = new Date(), owner_id = 'local-user' } = {}) {
@@ -41,6 +43,7 @@ export function createProfileService({ database = defaultDb, append = defaultApp
   }
 
   function confirmProfile(profileId, { owner_id = 'local-user', now = new Date() } = {}) {
+    owner_id = currentUserId() ?? owner_id;
     const profile = getMandate(profileId);
     if (!profile || profile.kind !== 'profile' || profile.owner_id !== owner_id) throw new ProfileError('PROFILE_NOT_FOUND', 'Profile not found.', 404);
     if (profile.status !== 'pending_confirmation') throw new ProfileError('INVALID_PROFILE_STATE', 'Only a pending profile can be confirmed.', 409);
@@ -52,10 +55,12 @@ export function createProfileService({ database = defaultDb, append = defaultApp
   }
 
   function listProfiles({ owner_id = 'local-user' } = {}) {
+    owner_id = currentUserId() ?? owner_id;
     return ownerProfiles(owner_id);
   }
 
   function setDefault(profileId, { owner_id = 'local-user', now = new Date() } = {}) {
+    owner_id = currentUserId() ?? owner_id;
     const profile = getMandate(profileId);
     if (!profile || profile.kind !== 'profile' || profile.owner_id !== owner_id) throw new ProfileError('PROFILE_NOT_FOUND', 'Profile not found.', 404);
     const expiry = Date.parse(profile.expires_at);

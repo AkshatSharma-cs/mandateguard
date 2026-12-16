@@ -17,6 +17,7 @@ export async function getStatus({ settings = config, ping = pingLLM, discovery =
   const reachable = settings.LLM_MODE === 'replay' ? null : await ping();
   return {
     backend: 'ok',
+    demo_mode: Boolean(settings.DEMO_MODE),
     llm: { provider: settings.LLM_PROVIDER, model: settings.LLM_MODEL, mode: settings.LLM_MODE, reachable },
     discovery: discovery(),
     paypal: { env: 'sandbox', configured: Boolean(settings.PAYPAL_CLIENT_ID && settings.PAYPAL_CLIENT_SECRET) },

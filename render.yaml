@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: mandateguard-demo
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build:web
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DEMO_MODE
+        value: "true"
+      - key: ALLOW_EPHEMERAL_SQLITE_DEMO
+        value: "true"
+      - key: DB_PATH
+        value: /tmp/mandateguard-demo.sqlite
+      - key: HOST
+        value: 0.0.0.0
+      - key: LLM_MODE
+        value: replay
+      - key: PAYPAL_BASE_URL
+        value: https://api-m.sandbox.paypal.com
+      - key: INCLUDE_DEMO_LISTINGS
+        value: "true"
+      - key: PAYPAL_CLIENT_ID
+        value: ""
+      - key: PAYPAL_CLIENT_SECRET
+        value: ""
+      - key: PAYPAL_BUSINESS_EMAIL
+        value: ""
+      - key: CHANNEL3_API_KEY
+        value: ""

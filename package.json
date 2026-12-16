@@ -5,6 +5,9 @@
   "main": "index.js",
   "scripts": {
     "test": "node --test server/test/*.test.js extension/test/*.test.js",
+    "migrate:pg": "node server/src/migratePostgres.js",
+    "export:legacy-sqlite": "node scripts/export-legacy-sqlite.js",
+    "import:legacy-archive": "node scripts/import-legacy-archive.js",
     "start": "node server/src/index.js",
     "dev": "concurrently -k -n backend,web \"npm start\" \"npm --prefix web run dev\"",
     "build:web": "npm --prefix web run build",
@@ -29,6 +32,7 @@
     "better-sqlite3": "^13.0.3",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
+    "pg": "^8.23.1",
     "tldts": "^7.4.22",
     "zod": "^4.6.7"
   },
