@@ -144,7 +144,10 @@ test('SSE run events are ordered, late subscribers replay full history, timeout 
   const events = await collectEvents(eventsUrl);
   assert.equal(events.at(-1).type, 'done');
   assert.deepEqual(events.map((entry) => entry.type).slice(0, 4), ['phase', 'candidates_found', 'phase', 'candidate']);
-  assert.ok(['ALLOW', 'REVIEW'].includes(events.find((entry) => entry.type === 'candidate').data.decision));
+  const firstCandidate = events.find((entry) => entry.type === 'candidate').data;
+  assert.equal(firstCandidate.decision, 'BLOCK');
+  assert.ok(firstCandidate.reasons.some((reason) => reason.code === 'MERCHANT_NOT_ALLOWED'));
+  assert.ok(firstCandidate.reasons.some((reason) => reason.code === 'EXTRACTOR_FAILED'));
   assert.ok(events.at(-1).data.llm_calls <= 1);
   const late = await collectEvents(eventsUrl);
   assert.deepEqual(late, events);
@@ -155,7 +158,7 @@ test('SSE run events are ordered, late subscribers replay full history, timeout 
   db.prepare('DELETE FROM users WHERE user_id=?').run(other.user.user_id);
 });
 
-test('run budget emits REVIEW and SSE disconnect aborts pending work', async (t) => {
+test('run budget preserves deterministic blocks and SSE disconnect aborts pending work', async (t) => {
   const id = `budget-run-${Date.now()}-${Math.random()}`;
   saveMandate(mandate(id));
   const restore = setRunDependenciesForTests({ searchProducts: async () => [{ ...product, discovery_provider: 'curated' }],
@@ -168,7 +171,10 @@ test('run budget emits REVIEW and SSE disconnect aborts pending work', async (t)
   const response = await fetch(`${base}/api/agent/run`, { method: 'POST', headers: { ...authHeaders, 'content-type': 'application/json' }, body: JSON.stringify({ mandate_id: id }) });
   const { run_id } = await response.json();
   const events = await collectEvents(`${base}/api/agent/runs/${run_id}/events`);
-  assert.equal(events.find((entry) => entry.type === 'candidate').data.decision, 'REVIEW');
+  const candidate = events.find((entry) => entry.type === 'candidate').data;
+  assert.equal(candidate.decision, 'BLOCK');
+  assert.ok(candidate.reasons.some((reason) => reason.code === 'MERCHANT_NOT_ALLOWED'));
+  assert.ok(candidate.reasons.some((reason) => reason.code === 'EXTRACTOR_FAILED'));
 
   const disconnectId = `disconnect-run-${Date.now()}-${Math.random()}`;
   saveMandate(mandate(disconnectId));

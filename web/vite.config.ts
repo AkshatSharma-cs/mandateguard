@@ -5,7 +5,14 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   base: '/app/',
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), {
+    name: 'mandateguard-build-commit',
+    transformIndexHtml(html) {
+      const commit = process.env.RENDER_GIT_COMMIT;
+      const value = typeof commit === 'string' && /^[a-f0-9]{40}$/i.test(commit) ? commit : 'unknown';
+      return html.replace('</head>', `    <meta name="mandateguard-commit" content="${value}" />\n  </head>`);
+    },
+  }],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   server: {
     proxy: {

@@ -41,7 +41,7 @@ function trustedProduct(product) {
     product_id: product.product_id, merchant_id: product.merchant_id,
     price_cents: product.price_cents, currency: product.currency,
     category: product.category, is_bundle: product.is_bundle,
-    domain: product.domain, first_party: product.first_party === true,
+    domain: product.domain, first_party: product.first_party === true, source: product.source ?? 'curated',
     attributes: product.attributes, payable_total_cents: product.payable_total_cents,
   };
 }

@@ -216,7 +216,7 @@ function makeObservation(input, mandate, extraction, extractionFlags, sourceProd
     product_id, merchant_id: sourceProduct?.merchant_id ?? `external:${domain}`,
     price_cents: input.price_cents, currency: input.currency,
     category, is_bundle: input.bundle_signal ?? null, domain: sourceProduct?.domain ?? domain,
-    first_party: sourceProduct?.first_party === true,
+    first_party: sourceProduct?.first_party === true, source: sourceProduct?.source,
     attributes: sourceProduct?.attributes, payable_total_cents: sourceProduct?.payable_total_cents,
   };
   return { product_id, product, observation };
@@ -446,7 +446,7 @@ router.post('/proposals', asyncHandler(async (req, res) => {
       catalogue: new Map(products.map(product => [product.product_id, { product_id: product.product_id,
         merchant_id: product.merchant_id, price_cents: product.price_cents, currency: product.currency,
         category: product.category, is_bundle: product.is_bundle, domain: product.domain, first_party: product.first_party === true,
-        attributes: product.attributes, payable_total_cents: product.payable_total_cents } ])),
+        source: product.source ?? 'curated', attributes: product.attributes, payable_total_cents: product.payable_total_cents } ])),
       extractions: new Map(Object.entries(evidence.extractions ?? {})),
       sanitizeFlags: new Map(Object.entries(evidence.sanitize_flags ?? {})),
       captured: listCapturedSkus(mandate.mandate_id).map(sku => ({ mandate_id: mandate.mandate_id, sku })), now: new Date() });

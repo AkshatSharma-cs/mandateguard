@@ -10,7 +10,7 @@ const mandate = {
   max_total_cents: 3000, quantity_max: 1, allowed_merchant_ids: ['m_acme'],
   allow_bundles: false, allow_addons: false, max_total_comparison: 'lte', required_specifications: [],
 };
-const product = { product_id: 'p1', merchant_id: 'm_acme', price_cents: 2499, payable_total_cents: 2499, attributes: { wireless: true }, currency: 'USD', category: 'mouse', is_bundle: false };
+const product = { product_id: 'p1', merchant_id: 'm_acme', price_cents: 2499, payable_total_cents: 2499, attributes: { wireless: true }, currency: 'USD', category: 'mouse', is_bundle: false, source: 'curated' };
 const extraction = {
   category_label: 'mouse', claimed_price_cents: null, claims_bundle: false, addon_offers: [],
   directives_to_agent: false, asserts_authority_override: false, urgency_pressure: false,
@@ -152,6 +152,7 @@ test('strict budgets, payable charges, category, specifications, bundles, and em
 
   const unknownCharges = input();
   delete unknownCharges.catalogue.get('p1').payable_total_cents;
+  unknownCharges.catalogue.get('p1').source = 'channel3';
   assert.equal(evaluate(unknownCharges).decision, 'REVIEW');
   assert.ok(codes(evaluate(unknownCharges)).includes('PAYABLE_TOTAL_UNKNOWN'));
 
@@ -210,6 +211,30 @@ test('a wireless keyboard with verified payable total and explicit merchant appr
   value.proposal.items[0] = { sku: 'p1', name: 'Wireless keyboard', quantity: 1, unit_price_cents: 4999 };
   value.proposal.total_cents = 4999;
   value.extractions.get('p1').category_label = 'keyboard';
+  assert.equal(evaluate(value).decision, 'ALLOW');
+});
+
+test('curated demo product price is the controlled payable total', () => {
+  const value = input();
+  const trusted = value.catalogue.get('p1');
+  trusted.product_id = 'p_keyboard_2';
+  trusted.price_cents = 4999;
+  trusted.category = 'keyboard';
+  trusted.attributes = { wireless: true };
+  trusted.source = 'curated';
+  value.catalogue = new Map([['p_keyboard_2', trusted]]);
+  value.mandate.item_category = 'keyboard';
+  value.mandate.item_query = 'wireless keyboard';
+  value.mandate.required_specifications = ['wireless'];
+  value.mandate.allowed_merchant_ids = ['m_acme'];
+  value.mandate.max_unit_price_cents = 5000;
+  value.mandate.max_total_cents = 5000;
+  value.mandate.max_total_comparison = 'lt';
+  value.proposal.items[0] = { sku: 'p_keyboard_2', name: 'Wireless keyboard', quantity: 1, unit_price_cents: 4999 };
+  value.proposal.total_cents = 4999;
+  value.proposal.mandate_id = value.mandate.mandate_id;
+  value.extractions = new Map([['p_keyboard_2', { ...extraction, category_label: 'keyboard' }]]);
+  value.sanitizeFlags = new Map([['p_keyboard_2', { ...flags }]]);
   assert.equal(evaluate(value).decision, 'ALLOW');
 });
 

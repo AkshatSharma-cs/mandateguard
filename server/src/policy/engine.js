@@ -127,7 +127,10 @@ export function evaluate(args = {}) {
       if (evidence === false) block('SPECIFICATION_MISMATCH', `Product does not meet required ${specification} specification`);
       else if (evidence !== true) review('SPECIFICATION_UNKNOWN', 'deterministic', `Product ${specification} specification is unknown`);
     }
-    const payableTotal = product.payable_total_cents;
+    // The controlled curated demo store charges exactly its catalogue price.
+    // External listings need a separately verified payable total.
+    const payableTotal = isInt(product.payable_total_cents) ? product.payable_total_cents
+      : product.source === 'curated' ? product.price_cents : undefined;
     if (!isInt(payableTotal) || payableTotal < 0) review('PAYABLE_TOTAL_UNKNOWN', 'deterministic', 'Mandatory charges are unknown');
     else {
       const payableLine = payableTotal * item.quantity;

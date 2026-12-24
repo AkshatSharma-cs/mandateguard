@@ -12,7 +12,13 @@ test('under, below, and less than create strict maximums and preserve required p
     assert.equal(parsed.allowed_domains, null);
     const mandate = buildUnprofiledTask(parsed, { instruction: 'Find a wireless keyboard under $50.' });
     assert.equal(mandate.max_total_comparison, 'lt');
-    assert.deepEqual(mandate.allowed_merchant_ids, []);
+    assert.deepEqual(mandate.allowed_merchant_ids, ['m_acme', 'm_byte', 'm_zen']);
     assert.deepEqual(mandate.required_specifications, ['wireless']);
   }
+});
+
+test('a task without an approved-merchant instruction keeps an empty allowlist', async () => {
+  const parsed = await parseTaskInstruction('Find a wireless keyboard under $50. No bundles.');
+  const mandate = buildUnprofiledTask(parsed, { instruction: 'Find a wireless keyboard under $50. No bundles.' });
+  assert.deepEqual(mandate.allowed_merchant_ids, []);
 });

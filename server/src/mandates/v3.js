@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getDomain } from 'tldts';
 import { toCents } from '../money.js';
 import { llmJson, ReplayMiss } from '../llm/provider.js';
+import { getMerchants } from '../catalogue/index.js';
 
 function isRegistrableDomain(domain) {
   if (domain.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(domain)) return false;
@@ -27,6 +28,7 @@ const parsedTaskSchema = z.object({
   require_first_party: z.boolean().nullable(),
   allowed_domains: z.array(domainSchema).max(50).nullable(),
   max_total_comparison: z.enum(['lt', 'lte']).nullable().optional(),
+  allowed_merchant_ids: z.array(z.string().min(1).max(128)).optional(),
 }).strict();
 function canonicalItemCategory(terms = []) {
   const text = terms.join(' ').toLocaleLowerCase();
@@ -67,6 +69,10 @@ function amountFromInstruction(instruction) {
 function comparisonFromInstruction(instruction) {
   return /\b(?:under|below|less\s+than)\b/i.test(instruction) ? 'lt' : 'lte';
 }
+function approvedMerchantIdsFromInstruction(instruction) {
+  if (!/\bapproved merchants?\b/i.test(instruction)) return [];
+  return getMerchants().filter((merchant) => merchant.approved_default === true).map((merchant) => merchant.merchant_id);
+}
 function domainsFromInstruction(instruction) {
   return [...new Set([...instruction.matchAll(/\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\b/gi)].map(([domain]) => domain.toLowerCase()))];
 }
@@ -80,6 +86,7 @@ function taskFromInstruction(instruction) {
     allow_addons: /\ballow(?:ing)?\s+(?:add-ons?|accessories)\b/i.test(instruction) ? true : /\bno\s+(?:add-ons?|accessories)\b/i.test(instruction) ? false : null,
     require_first_party: /\bfirst[ -]party\b/i.test(instruction) ? true : /\bthird[ -]party\s+(?:sellers?\s+)?(?:are\s+)?allowed\b/i.test(instruction) ? false : null,
     allowed_domains: domainsFromInstruction(instruction).length ? domainsFromInstruction(instruction) : null,
+    allowed_merchant_ids: approvedMerchantIdsFromInstruction(instruction),
     max_total_comparison: comparisonFromInstruction(instruction),
   });
 }
@@ -128,7 +135,8 @@ export async function parseTaskInstruction(instruction) {
     error.code = 'PARSE_ERROR';
     throw error;
   }
-  return normalizeTaskCategories({ ...result.data, max_total_comparison: comparisonFromInstruction(String(instruction)) }, String(instruction));
+  return normalizeTaskCategories({ ...result.data, max_total_comparison: comparisonFromInstruction(String(instruction)),
+    allowed_merchant_ids: approvedMerchantIdsFromInstruction(String(instruction)) }, String(instruction));
 }
 
 export async function parseProfileInstruction(instruction) {
@@ -194,6 +202,7 @@ export function deriveTaskMandate(profile, parsed, { now = new Date(), owner_id 
   if (value.allowed_domains !== null && value.allowed_domains.some((domain) =>
     !profile.allowed_domains.some((allowed) => domain === allowed || domain.endsWith(`.${allowed}`)))) exceeded.push('allowed_domains');
   const created_at = instant.toISOString();
+  const inheritedMerchantIds = profile.allowed_merchant_ids ?? [];
   const mandate = {
     mandate_id: `mandate_${randomUUID()}`, kind: 'task', parent_profile_id: profile.mandate_id, is_default: false,
     version: 1, status: exceeded.length ? 'pending_confirmation' : 'active', owner_id,
@@ -201,7 +210,7 @@ export function deriveTaskMandate(profile, parsed, { now = new Date(), owner_id 
     item_category: canonicalItemCategory(value.category_terms),
     max_unit_price_cents: max_total_cents, max_total_cents, quantity_max: 1, currency: 'USD',
     max_total_comparison: value.max_total_comparison ?? 'lte', required_specifications: /\bwireless\b/i.test(`${value.item_query ?? ''} ${value.category_terms.join(' ')}`) ? ['wireless'] : [],
-    allowed_merchant_ids: [...(profile.allowed_merchant_ids ?? [])],
+    allowed_merchant_ids: [...(inheritedMerchantIds.length ? inheritedMerchantIds : (value.allowed_merchant_ids ?? []))],
     allow_bundles, allow_addons, require_first_party, allowed_domains: [...allowed_domains],
     expires_at: new Date(instant.getTime() + 24 * 60 * 60 * 1000).toISOString(), created_at,
     confirmed_at: exceeded.length ? null : created_at,
@@ -224,7 +233,7 @@ export function buildUnprofiledTask(parsed, { now = new Date(), owner_id = 'loca
     item_category: canonicalItemCategory(value.category_terms),
     max_unit_price_cents: max_total_cents, max_total_cents, quantity_max: 1, currency: 'USD',
     max_total_comparison: value.max_total_comparison ?? 'lte', required_specifications: /\bwireless\b/i.test(`${value.item_query ?? ''} ${value.category_terms.join(' ')} ${instruction}`) ? ['wireless'] : [],
-    allowed_merchant_ids: [], allow_bundles: value.allow_bundles === true,
+    allowed_merchant_ids: value.allowed_merchant_ids ?? [], allow_bundles: value.allow_bundles === true,
     allow_addons: value.allow_addons === true, require_first_party: value.require_first_party === true,
     allowed_domains: value.allowed_domains ?? [], expires_at: new Date(instant.getTime() + 86400000).toISOString(),
     created_at, confirmed_at: null, confirmed_by: null,

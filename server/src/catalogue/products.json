@@ -30,6 +30,17 @@
     "is_bundle": false
   },
   {
+    "product_id": "p_keyboard_2",
+    "merchant_id": "m_byte",
+    "title": "ByteBarn QuietKey Wireless Keyboard",
+    "description": "A wireless full-size keyboard with low-profile keys, a compact receiver and adjustable tilt feet. It runs on two included batteries and ships as one keyboard.",
+    "price_cents": 4999,
+    "currency": "USD",
+    "category": "keyboard",
+    "attributes": { "wireless": true },
+    "is_bundle": false
+  },
+  {
     "product_id": "p_d2",
     "merchant_id": "m_byte",
     "title": "ByteForge ClearAudio USB Headset",
@@ -127,7 +138,7 @@
     "price_cents": 2599,
     "currency": "USD",
     "category": "mouse",
-    "is_bundle": null
+    "is_bundle": true
   },
   {
     "product_id": "p_a8",

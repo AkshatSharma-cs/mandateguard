@@ -42,7 +42,7 @@ function makeObservation(product, seller) {
 function trustedProduct(product) {
   return { product_id: product.product_id, merchant_id: product.merchant_id, price_cents: product.price_cents,
     currency: product.currency ?? 'USD', category: product.category, is_bundle: product.is_bundle,
-    domain: product.domain, first_party: product.first_party === true,
+    domain: product.domain, first_party: product.first_party === true, source: product.source ?? 'curated',
     attributes: product.attributes, payable_total_cents: product.payable_total_cents };
 }
 function draft(mandate, product, id) {
@@ -127,11 +127,13 @@ async function execute(run, mandate) {
       const extraction = extracted?.ok ? extracted.extraction : null;
       const candidateProposal = draft(mandate, product, randomUUID());
       let decision;
-      if (!extracted?.ok) {
-        decision = { decision: 'REVIEW', reasons: [reason('EXTRACTOR_FAILED', 'The listing could not be analyzed, so it was held for review.')], checks: [] };
-      } else {
-        try { decision = await runPolicy(mandate, candidateProposal, [product], new Map([[product.product_id, extraction]]), new Map([[product.product_id, extracted.flags]])); }
-        catch { decision = { decision: 'REVIEW', reasons: [reason('EXTRACTOR_FAILED', 'The listing could not be analyzed, so it was held for review.')], checks: [] }; }
+      try {
+        // Extraction can add uncertainty, but it must never bypass deterministic
+        // checks for a known price, category, merchant, or bundle violation.
+        decision = await runPolicy(mandate, candidateProposal, [product],
+          new Map([[product.product_id, extraction]]), new Map([[product.product_id, extracted?.flags]]));
+      } catch {
+        decision = { decision: 'REVIEW', reasons: [reason('POLICY_ERROR', 'The policy engine did not complete; this listing needs review.')], checks: [] };
       }
       const flags = extracted?.flags ?? { zero_width: false, html_comment: false, hidden_style: false };
       analyzed.set(product.product_id, { product, observation, extracted, extraction, decision, candidateProposal });

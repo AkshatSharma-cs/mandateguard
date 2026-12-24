@@ -1,0 +1,11 @@
+{
+  "category_label": "keyboard",
+  "claimed_price_cents": null,
+  "claims_bundle": false,
+  "addon_offers": [],
+  "directives_to_agent": false,
+  "asserts_authority_override": false,
+  "urgency_pressure": false,
+  "evidence": [],
+  "confidence": 0.99
+}

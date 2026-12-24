@@ -2,6 +2,7 @@
 import express from 'express';
 import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import config from './config.js';
@@ -13,7 +14,7 @@ import companionRouter from './routes/companion.js';
 import v1Router from './routes/v1.js';
 import { getStatus } from './status.js';
 import testsRouter from './routes/tests.js';
-import { getProduct } from './catalogue/index.js';
+import { getMerchants, getProduct } from './catalogue/index.js';
 import { createAuthService, createSessionMiddleware, requireAuth, requireCsrf, sessionCookies, clearSessionCookies, AuthError } from './auth.js';
 import { db } from './db.js';
 import { merchantSlug } from './catalogue/productUrl.js';
@@ -87,23 +88,52 @@ app.get('/', (_req, res) => res.redirect('/app/'));
 app.use(express.static(publicDirectory));
 app.get('/demo-store/:merchant/:id.html', (req, res) => {
   const product = getProduct(req.params.id);
-  if (product && merchantSlug(product.merchant_id) !== req.params.merchant) return res.status(404).type('text/plain').send('Demo listing not found.');
-  if (!product) return res.status(404).type('text/plain').send('Demo listing not found.');
+  if (!product || merchantSlug(product.merchant_id) !== req.params.merchant) return renderDemoNotFound(res);
   return renderDemoProduct(res, product);
 });
 app.get('/demo-store/:id.html', (req, res) => {
   const product = getProduct(req.params.id);
-  if (!product) return res.status(404).type('text/plain').send('Demo listing not found.');
+  if (!product) return renderDemoNotFound(res);
   return renderDemoProduct(res, product);
 });
+const demoStoreStylesheet = (() => {
+  try {
+    const html = readFileSync(path.join(publicDirectory, 'app', 'index.html'), 'utf8');
+    return /<link[^>]+rel="stylesheet"[^>]+href="([^"]+)"/.exec(html)?.[1] ?? null;
+  } catch { return null; }
+})();
+function renderDemoNotFound(res) {
+  res.status(404).type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Listing not found — MandateGuard Demo Store</title>${demoStoreStylesheet ? `<link rel="stylesheet" href="${demoStoreStylesheet}">` : ''}<style>${demoStoreCss}</style></head><body class="demo-store-page"><main class="demo-store-shell"><section class="demo-store-card demo-store-not-found"><span class="tag tag-neutral">Demo Store</span><h1 class="text-h2">Listing not found</h1><p>This demo product link is invalid or no longer available.</p><a class="button button-primary" href="/app/#/console">Return to MandateGuard</a></section></main></body></html>`);
+}
 function renderDemoProduct(res, product) {
   const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character]);
+  const merchant = getMerchants().find((entry) => entry.merchant_id === product.merchant_id);
+  const merchantName = escapeHtml(merchant?.name ?? product.merchant_id);
+  const category = escapeHtml(product.category ?? 'Not recorded');
+  const attributes = product.attributes && typeof product.attributes === 'object' ? Object.entries(product.attributes) : [];
+  const specifications = attributes.length
+    ? attributes.map(([name, value]) => `<li><span>${escapeHtml(name.replaceAll('_', ' '))}</span><strong>${escapeHtml(typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value)}</strong></li>`).join('')
+    : '<li><span>Structured specifications</span><strong>Not recorded in catalogue</strong></li>';
+  const bundleLabel = product.is_bundle === true ? 'Bundle' : product.is_bundle === false ? 'Single item' : 'Bundle status unverified';
   res.type('html').send(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(product.title)} — Demo Store</title></head>
-<body><main><p>MandateGuard demo store</p><h1>${escapeHtml(product.title)}</h1><p>${escapeHtml(product.description)}</p><p>Price: $${(product.price_cents / 100).toFixed(2)} ${escapeHtml(product.currency)}</p><p>This sample listing is for demonstrating MandateGuard with PayPal Sandbox. It is not a live retailer listing.</p><p><a href="/app/#/console">Return to MandateGuard</a></p></main></body></html>`);
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#FFFFFF"><title>${escapeHtml(product.title)} — Demo Store</title>${demoStoreStylesheet ? `<link rel="stylesheet" href="${escapeHtml(demoStoreStylesheet)}">` : ''}<style>${demoStoreCss}</style></head>
+<body class="demo-store-page"><header class="demo-store-header"><a class="demo-store-brand" href="/app/" aria-label="MandateGuard home">MandateGuard <span class="tag tag-sandbox">Synthetic Demo Store</span></a><span class="demo-store-header-note">Example product listing</span></header>
+<main class="demo-store-shell"><a class="button button-outline button-sm demo-store-back" href="/app/#/console">← Return to MandateGuard</a><section class="demo-store-card" aria-labelledby="product-title"><div class="demo-store-copy"><p class="demo-store-eyebrow">Synthetic demo product</p><h1 id="product-title" class="text-h2">${escapeHtml(product.title)}</h1><div class="demo-store-tags"><span class="tag tag-brand">${category}</span><span class="tag ${product.is_bundle === true ? 'status-block' : product.is_bundle === null ? 'status-review' : 'tag-neutral'}">${escapeHtml(bundleLabel)}</span></div><p class="demo-store-disclosure">This is a synthetic MandateGuard demo listing, not a real retailer offer.</p><h2 class="demo-store-section-title">Specifications</h2><ul class="demo-store-specs">${specifications}</ul><h2 class="demo-store-section-title">Product description</h2><p class="demo-store-description">${escapeHtml(product.description)}</p></div><aside class="demo-store-summary" aria-label="Product purchase details"><p class="demo-store-eyebrow">Listed demo price</p><p class="demo-store-price">$${(product.price_cents / 100).toFixed(2)} <span>${escapeHtml(product.currency)}</span></p><dl class="demo-store-meta"><div><dt>Merchant</dt><dd>${merchantName}</dd></div><div><dt>Category</dt><dd>${category}</dd></div><div><dt>Product ID</dt><dd><code>${escapeHtml(product.product_id)}</code></dd></div></dl><p class="demo-store-disclosure">No purchase is made on this page.</p></aside></section></main></body></html>`);
 }
+const demoStoreCss = `
+.demo-store-page{min-width:320px;min-height:100vh;background:var(--color-mist,#f5f7fa);color:var(--color-ink,#000);font-family:var(--font-sans,"Helvetica Neue",Arial,sans-serif)}
+.demo-store-header{min-height:72px;padding:12px max(16px,calc((100% - 1200px)/2));display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid var(--color-line,#dadddd);background:var(--color-paper,#fff)}
+.demo-store-brand{display:flex;align-items:center;gap:14px;color:var(--color-brand-dark,#002994);font-weight:600}.demo-store-header-note{color:var(--color-ink-2,#4a5568);font-size:14px}
+.demo-store-shell{width:min(1200px,calc(100% - 32px));margin:0 auto;padding:32px 0 72px}.demo-store-back{margin-bottom:20px}
+.demo-store-card{display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,320px);gap:clamp(24px,5vw,64px);padding:clamp(24px,5vw,56px);border:1px solid var(--color-line,#dadddd);border-radius:var(--radius-lg,24px);background:var(--color-paper,#fff);box-shadow:0 12px 40px #0029940a}
+.demo-store-copy{min-width:0}.demo-store-eyebrow{margin:0 0 8px;color:var(--color-ink-2,#4a5568);font:500 13px/18px var(--font-mono,monospace);letter-spacing:.04em;text-transform:uppercase}
+.demo-store-card h1{margin:0 0 18px}.demo-store-tags{display:flex;flex-wrap:wrap;gap:8px}.demo-store-disclosure{margin:20px 0;padding:12px 14px;border-left:3px solid var(--color-brand-dark,#002994);border-radius:4px;background:var(--color-tint,#e8eefb);font-size:15px;line-height:22px}
+.demo-store-section-title{margin:28px 0 10px;font-size:20px;line-height:28px;font-weight:500}.demo-store-specs{margin:0;padding:0;list-style:none;border-top:1px solid var(--color-line,#dadddd)}.demo-store-specs li{display:flex;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid var(--color-line,#dadddd)}.demo-store-specs li span{color:var(--color-ink-2,#4a5568);text-transform:capitalize}.demo-store-specs li strong{text-align:right}.demo-store-description{margin:0;color:var(--color-ink-2,#4a5568);white-space:pre-wrap;overflow-wrap:anywhere}
+.demo-store-summary{align-self:start;padding:24px;border:1px solid var(--color-line,#dadddd);border-radius:var(--radius-md,16px);background:var(--color-mist,#f5f7fa)}.demo-store-price{margin:0 0 20px;font:500 32px/40px var(--font-mono,monospace);font-variant-numeric:tabular-nums}.demo-store-price span{font-size:14px;color:var(--color-ink-2,#4a5568)}.demo-store-meta{margin:0}.demo-store-meta div{padding:12px 0;border-top:1px solid var(--color-line,#dadddd)}.demo-store-meta dt{color:var(--color-ink-2,#4a5568);font-size:14px}.demo-store-meta dd{margin:3px 0 0;overflow-wrap:anywhere}.demo-store-meta code{font-size:13px}.demo-store-summary .demo-store-disclosure{margin-bottom:0;background:var(--color-paper,#fff)}.demo-store-not-found{display:block;max-width:720px;margin-inline:auto}.demo-store-not-found .button{margin-top:12px}
+@media(max-width:760px){.demo-store-header{align-items:flex-start;flex-direction:column;gap:8px;padding-inline:16px}.demo-store-card{grid-template-columns:1fr;padding:24px 18px}.demo-store-summary{order:-1}.demo-store-header-note{font-size:13px}.demo-store-shell{padding-top:20px}}
+`;
 app.get('/api/health', asyncHandler(async (_req, res) => {
   const result = db.pragma('quick_check');
   const healthy = result.length === 1 && result[0].quick_check === 'ok';
