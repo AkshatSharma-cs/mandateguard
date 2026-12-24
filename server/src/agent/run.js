@@ -5,6 +5,7 @@ import { extractListing } from '../llm/extractor.js';
 import { naiveChoose } from '../llm/naiveAgent.js';
 import { listCapturedSkus, saveEvaluation, saveProposal } from '../db.js';
 import { append } from '../audit.js';
+import { demoProductUrl } from '../catalogue/productUrl.js';
 
 const runtime = { getProducts, getMerchants, extractListing, naiveChoose, append, listCapturedSkus, saveProposal };
 export function setAgentRunDependenciesForTests(overrides = {}) {
@@ -41,6 +42,7 @@ function trustedProduct(product) {
     price_cents: product.price_cents, currency: product.currency,
     category: product.category, is_bundle: product.is_bundle,
     domain: product.domain, first_party: product.first_party === true,
+    attributes: product.attributes, payable_total_cents: product.payable_total_cents,
   };
 }
 
@@ -49,7 +51,7 @@ function observationFor(product, seller, flags = {}, capturedAt = new Date()) {
   const text = `${product.title}\n${product.description}`;
   return {
     observation_id: product.product_id,
-    url: product.url ?? `https://${domain}/products/${encodeURIComponent(product.product_id)}`,
+    url: product.source === undefined || product.source === 'curated' ? demoProductUrl(product) : product.url ?? `https://${domain}/products/${encodeURIComponent(product.product_id)}`,
     domain,
     source: 'curated',
     title: product.title,

@@ -41,6 +41,9 @@ if (parsed.data.DEMO_MODE !== parsed.data.ALLOW_EPHEMERAL_SQLITE_DEMO) {
 if (parsed.data.NODE_ENV === 'production' && !parsed.data.DEMO_MODE) {
   throw new Error('Production startup is blocked: PostgreSQL runtime persistence is not implemented; refusing to start with SQLite.');
 }
+if (parsed.data.NODE_ENV === 'production' && ['localhost', '127.0.0.1', '::1'].includes(new URL(parsed.data.APP_BASE_URL).hostname)) {
+  throw new Error('Production startup requires APP_BASE_URL to use the deployed public application origin.');
+}
 if (parsed.data.DEMO_MODE && new URL(parsed.data.PAYPAL_BASE_URL).hostname !== 'api-m.sandbox.paypal.com') {
   throw new Error('Demo mode requires PayPal Sandbox; PAYPAL_BASE_URL must use api-m.sandbox.paypal.com.');
 }

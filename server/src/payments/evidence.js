@@ -20,6 +20,8 @@ export function trustedMarketplaceProduct(product) {
     is_bundle: product.is_bundle,
     domain: product.domain,
     first_party: product.first_party === true,
+    attributes: product.attributes,
+    payable_total_cents: product.payable_total_cents,
   };
 }
 

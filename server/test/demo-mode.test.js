@@ -50,6 +50,7 @@ test('production demo requires both flags, a fresh isolated path, and PayPal San
   const result = run(code, {
     NODE_ENV: 'production', DEMO_MODE: 'true', ALLOW_EPHEMERAL_SQLITE_DEMO: 'true',
     DB_PATH: databasePath, HOST: '0.0.0.0', PAYPAL_BASE_URL: 'https://api-m.sandbox.paypal.com',
+    APP_BASE_URL: 'https://mandateguard.example.test',
     LLM_MODE: 'replay', INCLUDE_DEMO_LISTINGS: 'true',
   });
   assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -58,7 +59,7 @@ test('production demo requires both flags, a fresh isolated path, and PayPal San
 
 test('production demo rejects a real-payment PayPal endpoint and a mismatched flag', () => {
   const env = { NODE_ENV: 'production', DB_PATH: path.join(tmpdir(), 'mg-demo-check.sqlite'), DEMO_MODE: 'true',
-    ALLOW_EPHEMERAL_SQLITE_DEMO: 'true', PAYPAL_BASE_URL: 'https://api-m.paypal.com' };
+    ALLOW_EPHEMERAL_SQLITE_DEMO: 'true', PAYPAL_BASE_URL: 'https://api-m.paypal.com', APP_BASE_URL: 'https://mandateguard.example.test' };
   const paypal = run('await import("./server/src/config.js")', env);
   assert.notEqual(paypal.status, 0);
   assert.match(paypal.stderr, /requires PayPal Sandbox/);

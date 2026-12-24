@@ -114,6 +114,20 @@ test('discovery includes demo listings only when requested and never silently su
   assert.equal(noKey.getDiscoveryStatus().provider, 'curated');
 });
 
+test('curated discovery URLs use local or deployed application origins without production localhost', async () => {
+  const productRow = { ...product, product_id: 'url-fixture', merchant_id: 'm_acme', category: 'mouse' };
+  for (const [baseUrl, expected] of [
+    ['http://localhost:3000', 'http://localhost:3000/demo-store/acme/url-fixture.html'],
+    ['https://mandateguard.example.test', 'https://mandateguard.example.test/demo-store/acme/url-fixture.html'],
+  ]) {
+    const discovery = createDiscovery({ settings: { CHANNEL3_API_KEY: '', CHANNEL3_API_URL: 'https://channel3.test', CHANNEL3_REGION: 'US', INCLUDE_DEMO_LISTINGS: true, APP_BASE_URL: baseUrl },
+      catalogueProducts: () => [productRow], merchants: () => [] });
+    const [found] = await discovery.searchProducts('wireless mouse', { category_terms: ['mouse'] });
+    assert.equal(found.url, expected);
+    if (baseUrl.startsWith('https:')) assert.doesNotMatch(found.url, /localhost|:3000/i);
+  }
+});
+
 test('SSE run events are ordered, late subscribers replay full history, timeout reviews candidates and call cap holds', async (t) => {
   const id = `test-run-${Date.now()}-${Math.random()}`;
   saveMandate(mandate(id));

@@ -10,6 +10,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': { target: 'http://localhost:3000', changeOrigin: true },
+      '/demo-store': { target: 'http://localhost:3000', changeOrigin: true },
       '/attacks': { target: 'http://localhost:3000', changeOrigin: true },
     },
   },

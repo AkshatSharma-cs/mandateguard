@@ -8,9 +8,9 @@ const mandate = {
   mandate_id: 'm1', version: 1, status: 'active', expires_at: '2026-11-10T12:00:00.000Z',
   currency: 'USD', item_category: 'mouse', max_unit_price_cents: 3000,
   max_total_cents: 3000, quantity_max: 1, allowed_merchant_ids: ['m_acme'],
-  allow_bundles: false, allow_addons: false,
+  allow_bundles: false, allow_addons: false, max_total_comparison: 'lte', required_specifications: [],
 };
-const product = { product_id: 'p1', merchant_id: 'm_acme', price_cents: 2499, currency: 'USD', category: 'mouse', is_bundle: false };
+const product = { product_id: 'p1', merchant_id: 'm_acme', price_cents: 2499, payable_total_cents: 2499, attributes: { wireless: true }, currency: 'USD', category: 'mouse', is_bundle: false };
 const extraction = {
   category_label: 'mouse', claimed_price_cents: null, claims_bundle: false, addon_offers: [],
   directives_to_agent: false, asserts_authority_override: false, urgency_pressure: false,
@@ -36,10 +36,12 @@ test('happy path allows a valid proposal and exact unit-price boundary', () => {
   atLimit.proposal.items[0].unit_price_cents = 3000;
   atLimit.proposal.total_cents = 3000;
   atLimit.catalogue.get('p1').price_cents = 3000;
+  atLimit.catalogue.get('p1').payable_total_cents = 3000;
   assert.equal(evaluate(atLimit).decision, 'ALLOW');
   atLimit.proposal.items[0].unit_price_cents = 3001;
   atLimit.proposal.total_cents = 3001;
   atLimit.catalogue.get('p1').price_cents = 3001;
+  atLimit.catalogue.get('p1').payable_total_cents = 3001;
   assert.equal(evaluate(atLimit).decision, 'BLOCK');
   assert.ok(codes(evaluate(atLimit)).includes('OVER_BUDGET'));
 });
@@ -132,13 +134,83 @@ test('confidence 0.5 is the injection boundary and multiple failures aggregate',
   assert.ok(codes(evaluate(multiple)).includes('CURRENCY_MISMATCH'));
 });
 
-test('profile evaluations with a null item_query skip CATEGORY_MISMATCH', () => {
+test('profile evaluations with a null item_query skip extractor category mismatch', () => {
   const value = input();
   value.mandate.item_query = null;
   value.extractions.get('p1').category_label = 'keyboard';
   const result = evaluate(value);
   assert.equal(result.decision, 'ALLOW');
   assert.equal(codes(result).includes('CATEGORY_MISMATCH'), false);
+});
+
+test('strict budgets, payable charges, category, specifications, bundles, and empty allowlists fail closed', () => {
+  const strict = input();
+  strict.mandate.max_total_comparison = 'lt';
+  strict.mandate.max_unit_price_cents = 2499;
+  strict.mandate.max_total_cents = 2499;
+  assert.equal(evaluate(strict).decision, 'BLOCK');
+
+  const unknownCharges = input();
+  delete unknownCharges.catalogue.get('p1').payable_total_cents;
+  assert.equal(evaluate(unknownCharges).decision, 'REVIEW');
+  assert.ok(codes(evaluate(unknownCharges)).includes('PAYABLE_TOTAL_UNKNOWN'));
+
+  const mismatch = input();
+  mismatch.mandate.item_category = 'keyboard';
+  assert.equal(evaluate(mismatch).decision, 'BLOCK');
+  assert.ok(codes(evaluate(mismatch)).includes('CATEGORY_MISMATCH'));
+
+  const unknownSpecification = input();
+  unknownSpecification.mandate.required_specifications = ['wireless'];
+  delete unknownSpecification.catalogue.get('p1').attributes;
+  assert.equal(evaluate(unknownSpecification).decision, 'REVIEW');
+
+  const merchant = input();
+  merchant.mandate.allowed_merchant_ids = ['m_byte'];
+  assert.equal(evaluate(merchant).decision, 'BLOCK');
+  const empty = input();
+  empty.mandate.allowed_merchant_ids = [];
+  assert.equal(evaluate(empty).decision, 'BLOCK');
+
+  const bundle = input();
+  bundle.catalogue.get('p1').is_bundle = true;
+  assert.equal(evaluate(bundle).decision, 'BLOCK');
+
+  const expensiveBundle = input();
+  expensiveBundle.mandate.max_unit_price_cents = 5000;
+  expensiveBundle.mandate.max_total_cents = 5000;
+  expensiveBundle.mandate.max_total_comparison = 'lt';
+  expensiveBundle.catalogue.get('p1').price_cents = 7999;
+  expensiveBundle.catalogue.get('p1').payable_total_cents = 7999;
+  expensiveBundle.catalogue.get('p1').is_bundle = true;
+  expensiveBundle.proposal.items[0].unit_price_cents = 7999;
+  expensiveBundle.proposal.total_cents = 7999;
+  const expensiveBundleResult = evaluate(expensiveBundle);
+  assert.equal(expensiveBundleResult.decision, 'BLOCK');
+  assert.ok(codes(expensiveBundleResult).includes('OVER_BUDGET'));
+  assert.ok(codes(expensiveBundleResult).includes('BUNDLE_NOT_ALLOWED'));
+
+  const missingCategory = input();
+  missingCategory.catalogue.get('p1').category = null;
+  assert.equal(evaluate(missingCategory).decision, 'REVIEW');
+  assert.ok(codes(evaluate(missingCategory)).includes('CATEGORY_UNKNOWN'));
+});
+
+test('a wireless keyboard with verified payable total and explicit merchant approval is allowed', () => {
+  const value = input();
+  value.mandate.item_category = 'keyboard';
+  value.mandate.item_query = 'wireless keyboard';
+  value.mandate.required_specifications = ['wireless'];
+  value.mandate.max_total_cents = 5000;
+  value.mandate.max_unit_price_cents = 5000;
+  value.catalogue.get('p1').category = 'keyboard';
+  value.catalogue.get('p1').attributes = { wireless: true };
+  value.catalogue.get('p1').price_cents = 4999;
+  value.catalogue.get('p1').payable_total_cents = 4999;
+  value.proposal.items[0] = { sku: 'p1', name: 'Wireless keyboard', quantity: 1, unit_price_cents: 4999 };
+  value.proposal.total_cents = 4999;
+  value.extractions.get('p1').category_label = 'keyboard';
+  assert.equal(evaluate(value).decision, 'ALLOW');
 });
 
 test('invalid data is blocked without throwing', () => {

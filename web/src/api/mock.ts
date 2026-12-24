@@ -85,7 +85,7 @@ function observationFor(product: Product): ProductObservation {
   const text = product.description;
   const domain = product.domain ?? 'acme.localhost';
   return {
-    observation_id: product.product_id, url: product.url ?? `http://${domain}:3000/demo-store/${encodeURIComponent(product.product_id)}.html`,
+    observation_id: product.product_id, url: product.url ?? `/demo-store/${encodeURIComponent(product.merchant_id.replace(/^m_/, '').toLowerCase())}/${encodeURIComponent(product.product_id)}.html`,
     domain, source: 'curated', checkout_mode: 'gateway', title: product.title, price_cents: product.price_cents,
     currency: product.currency, seller: merchantName(product.merchant_id), sold_by_merchant: true,
     availability: 'unknown', image_url: null, category_hint: product.category, bundle_signal: product.is_bundle,

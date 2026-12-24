@@ -146,14 +146,15 @@ test('API derives from the default profile and returns NO_PREFERENCES without on
   assert.equal(response.status, 200);
   const result = await response.json();
   assert.equal(result.observation.domain, 'amazon.com');
-  assert.equal(result.decision, 'ALLOW', JSON.stringify(result.reasons));
+  assert.equal(result.decision, 'REVIEW', JSON.stringify(result.reasons));
+  assert.ok(result.reasons.some((reason) => reason.code === 'PAYABLE_TOTAL_UNKNOWN'));
 });
 
 test('API alternatives persist ALLOW evaluations with the right checkout boundary and fail closed to an empty list', async (t) => {
   const database = createDatabase(':memory:'); t.after(() => database.close());
   const audit = createAudit(database);
   const extraction = { ok: true, extraction: { category_label: 'mouse', claimed_price_cents: null, claims_bundle: false, addon_offers: [], directives_to_agent: false, asserts_authority_override: false, urgency_pressure: false, evidence: [], confidence: 0.99 }, flags: { zero_width: false, html_comment: false, hidden_style: false } };
-  const candidateProduct = { product_id: 'curated-1', merchant_id: 'm1', title: 'Wireless mouse alternative', description: 'An optical mouse', price_cents: 2000, currency: 'USD', category: 'mouse', is_bundle: false, domain: 'bestbuy.com', url: 'https://bestbuy.com/item/1', first_party: true, source: 'channel3' };
+  const candidateProduct = { product_id: 'curated-1', merchant_id: 'm1', title: 'Wireless mouse alternative', description: 'An optical mouse', price_cents: 2000, payable_total_cents: 2000, currency: 'USD', category: 'mouse', is_bundle: false, domain: 'bestbuy.com', url: 'https://bestbuy.com/item/1', first_party: true, source: 'channel3' };
   const router = createV1Router({ database, append: audit.append, extractListing: async () => extraction,
     searchProducts: async () => [candidateProduct],
     evaluate: ({ catalogue }) => {

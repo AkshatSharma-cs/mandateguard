@@ -42,7 +42,8 @@ function makeObservation(product, seller) {
 function trustedProduct(product) {
   return { product_id: product.product_id, merchant_id: product.merchant_id, price_cents: product.price_cents,
     currency: product.currency ?? 'USD', category: product.category, is_bundle: product.is_bundle,
-    domain: product.domain, first_party: product.first_party === true };
+    domain: product.domain, first_party: product.first_party === true,
+    attributes: product.attributes, payable_total_cents: product.payable_total_cents };
 }
 function draft(mandate, product, id) {
   const url = product.url ?? `https://${String(product.domain ?? 'catalogue.local').toLowerCase()}/products/${encodeURIComponent(product.product_id)}`;

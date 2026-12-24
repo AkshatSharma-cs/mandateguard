@@ -36,7 +36,8 @@ export const products: Product[] = [
 const productDomains: Record<string, string> = { m_acme: 'acme.localhost', m_byte: 'bytebarn.localhost', m_zen: 'zenith.localhost', m_shady: 'quickbuy.localhost', m_flash: 'flashmart.localhost' };
 for (const product of products) {
   product.domain = productDomains[product.merchant_id];
-  product.url = `http://${product.domain}:3000/demo-store/${product.product_id}.html`;
+  const merchantSlug = String(product.merchant_id).replace(/^m_/, '').toLowerCase();
+  product.url = `/demo-store/${encodeURIComponent(merchantSlug)}/${encodeURIComponent(product.product_id)}.html`;
 }
 
 export const expectedDecisions: Record<string, { decision: Decision; reasons: string[] }> = {

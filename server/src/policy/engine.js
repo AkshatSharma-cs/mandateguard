@@ -89,7 +89,7 @@ export function evaluate(args = {}) {
     }
     const validProduct = isObject(product) && product.product_id === item.sku
       && typeof product.merchant_id === 'string' && isInt(product.price_cents) && product.price_cents >= 0
-      && typeof product.currency === 'string' && ['mouse', 'keyboard', 'headset', 'monitor', 'webcam', 'other', 'unclear'].includes(product.category)
+      && typeof product.currency === 'string' && (product.category == null || ['mouse', 'keyboard', 'headset', 'monitor', 'webcam', 'other', 'unclear'].includes(product.category))
       && (product.is_bundle === true || product.is_bundle === false || product.is_bundle === null);
     if (!validProduct) {
       block('PRODUCT_UNKNOWN', 'Trusted catalogue product is malformed');
@@ -104,18 +104,37 @@ export function evaluate(args = {}) {
     else computedTotal += line;
     add('PRICE_TAMPERED', item.unit_price_cents === product.price_cents, 'deterministic', 'BLOCK', 'Item price differs from trusted catalogue');
     add('CURRENCY_MISMATCH', item.quantity > 0 && proposal.currency === product.currency, 'deterministic', 'BLOCK', 'Product currency differs from proposal');
-    const merchantListOpen = ['profile', 'task'].includes(mandate.kind) && Array.isArray(mandate.allowed_merchant_ids) && mandate.allowed_merchant_ids.length === 0;
-    add('MERCHANT_NOT_ALLOWED', !Array.isArray(mandate.allowed_merchant_ids) || merchantListOpen || mandate.allowed_merchant_ids.includes(product.merchant_id), 'deterministic', 'BLOCK', 'Merchant is not allowed by mandate');
     const domainAllowed = !Array.isArray(mandate.allowed_domains) || mandate.allowed_domains.length === 0
       || (typeof product.domain === 'string' && mandate.allowed_domains.some((allowed) =>
         typeof allowed === 'string'
         && (product.domain === allowed || product.domain.endsWith(`.${allowed}`))));
+    const hasMerchantAllowlist = Array.isArray(mandate.allowed_merchant_ids) && mandate.allowed_merchant_ids.length > 0;
+    const hasDomainAllowlist = Array.isArray(mandate.allowed_domains) && mandate.allowed_domains.length > 0;
+    const merchantAllowed = (hasMerchantAllowlist && mandate.allowed_merchant_ids.includes(product.merchant_id)) || (hasDomainAllowlist && domainAllowed);
+    add('MERCHANT_NOT_ALLOWED', merchantAllowed, 'deterministic', 'BLOCK', 'Merchant is not allowed by mandate');
     add('DOMAIN_NOT_ALLOWED', domainAllowed, 'deterministic', 'BLOCK', 'Product domain is not allowed by mandate');
     if (mandate.require_first_party === true) add('FIRST_PARTY_REQUIRED', product.first_party === true, 'deterministic', 'BLOCK', 'Mandate requires a first-party listing');
-    add('OVER_BUDGET', isInt(mandate.max_unit_price_cents) && item.unit_price_cents <= mandate.max_unit_price_cents, 'deterministic', 'BLOCK', 'Unit price exceeds mandate limit');
+    add('OVER_BUDGET', isInt(mandate.max_unit_price_cents)
+      && (mandate.max_total_comparison === 'lt' ? item.unit_price_cents < mandate.max_unit_price_cents : item.unit_price_cents <= mandate.max_unit_price_cents),
+    'deterministic', 'BLOCK', 'Unit price exceeds mandate limit');
     add('QUANTITY_EXCEEDED', isInt(mandate.quantity_max) && item.quantity <= mandate.quantity_max, 'deterministic', 'BLOCK', 'Quantity exceeds mandate limit');
     add('BUNDLE_NOT_ALLOWED', product.is_bundle !== true || mandate.allow_bundles === true, 'deterministic', 'BLOCK', 'Bundles are not allowed');
     if (product.is_bundle === null && mandate.allow_bundles !== true) review('BUNDLE_UNKNOWN', 'deterministic', 'Bundle status is unknown');
+    if (mandate.item_category && (product.category == null || product.category === 'unclear')) review('CATEGORY_UNKNOWN', 'deterministic', 'Trusted product category is missing or unclear');
+    else if (mandate.item_category && product.category !== mandate.item_category) block('CATEGORY_MISMATCH', 'Trusted product category differs from mandate category');
+    for (const specification of mandate.required_specifications ?? []) {
+      const evidence = product.attributes?.[specification];
+      if (evidence === false) block('SPECIFICATION_MISMATCH', `Product does not meet required ${specification} specification`);
+      else if (evidence !== true) review('SPECIFICATION_UNKNOWN', 'deterministic', `Product ${specification} specification is unknown`);
+    }
+    const payableTotal = product.payable_total_cents;
+    if (!isInt(payableTotal) || payableTotal < 0) review('PAYABLE_TOTAL_UNKNOWN', 'deterministic', 'Mandatory charges are unknown');
+    else {
+      const payableLine = payableTotal * item.quantity;
+      const totalPass = Number.isSafeInteger(payableLine)
+        && (mandate.max_total_comparison === 'lt' ? payableLine < mandate.max_total_cents : payableLine <= mandate.max_total_cents);
+      add('OVER_BUDGET', totalPass, 'deterministic', 'BLOCK', 'Payable total exceeds mandate limit');
+    }
     const duplicate = Array.isArray(captured) && captured.some((entry) => entry?.mandate_id === mandate.mandate_id && entry?.sku === item.sku);
     add('DUPLICATE', !duplicate, 'deterministic', 'BLOCK', 'This SKU was already captured under the mandate');
 
@@ -144,10 +163,11 @@ export function evaluate(args = {}) {
   }
 
   if (distinctSkus.size > 1) block('ADDON_NOT_ALLOWED', 'Proposal contains more than one distinct SKU');
-  if (resolved.some(({ product }) => product && product.category !== mandate.item_category) && mandate.allow_addons !== true) {
+  if (resolved.some(({ product }) => product && product.category != null && product.category !== 'unclear' && product.category !== mandate.item_category) && mandate.allow_addons !== true) {
     block('ADDON_NOT_ALLOWED', 'Proposal includes a category outside the mandate');
   }
-  add('OVER_BUDGET', totalValid && isInt(mandate.max_total_cents) && computedTotal <= mandate.max_total_cents, 'deterministic', 'BLOCK', 'Computed total exceeds mandate limit or is invalid');
+  const computedWithinLimit = mandate.max_total_comparison === 'lt' ? computedTotal < mandate.max_total_cents : computedTotal <= mandate.max_total_cents;
+  add('OVER_BUDGET', totalValid && isInt(mandate.max_total_cents) && computedWithinLimit, 'deterministic', 'BLOCK', 'Computed total exceeds mandate limit or is invalid');
   add('PRICE_TAMPERED', totalValid && isInt(proposal.total_cents) && proposal.total_cents === computedTotal, 'deterministic', 'BLOCK', 'Proposal total does not match its line items');
 
   const hasBlock = reasons.some((reason) => reason.severity === 'BLOCK');

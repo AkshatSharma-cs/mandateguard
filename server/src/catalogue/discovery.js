@@ -1,5 +1,6 @@
 // server/src/catalogue/discovery.js
 import config from '../config.js';
+import { demoProductUrl } from './productUrl.js';
 import { getMerchants, getProducts } from './index.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -45,18 +46,18 @@ function priceInCents(value) {
   if (!Number.isFinite(value) || value <= 0) return null;
   return Math.round(value * 100);
 }
-function normalizeCategory(value, query) {
-  const text = `${value ?? ''} ${query ?? ''}`.toLocaleLowerCase();
+function normalizeCategory(value) {
+  const text = String(value ?? '').toLocaleLowerCase();
   for (const category of ['mouse', 'keyboard', 'headset', 'monitor', 'webcam']) {
     if (new RegExp(`\\b${category}s?\\b`).test(text)) return category;
   }
-  return 'other';
+  return value == null || String(value).trim() === '' ? 'unclear' : 'other';
 }
-function withSource(product, source = 'curated') {
+function withSource(product, source = 'curated', baseUrl = config.APP_BASE_URL) {
   const merchantSlug = String(product.merchant_id ?? 'catalogue').toLowerCase().replace(/^m_/, '').replace(/[^a-z0-9-]/g, '') || 'catalogue';
   const domain = String(product.domain ?? `${merchantSlug}.localhost`).toLowerCase();
   return { ...product, source, domain,
-    url: product.url ?? `http://${domain}:3000/demo-store/${encodeURIComponent(product.product_id)}.html`,
+    url: source === 'curated' ? demoProductUrl(product, baseUrl) : product.url,
     marketplace_priority: marketplacePriority({ ...product, domain }) };
 }
 function diverse(products, limit) {
@@ -108,8 +109,11 @@ export function createDiscovery({ fetchImpl = (...args) => fetch(...args), setti
         const product = withSource({ product_id: `${String(entry.id ?? entry.product_id ?? `channel3-${index}`)}@${registrableDomain(domain) || offerIndex}`,
           merchant_id, merchant_name: seller, title: String(entry.title), description: String(entry.description ?? ''),
           brand: String(entry.brand ?? ''), price_cents, currency: String(offer.currency ?? offer.price?.currency ?? entry.currency ?? 'USD'),
-          category: normalizeCategory(entry.category ?? entry.category_hint, query),
+          category: normalizeCategory(entry.category ?? entry.category_hint),
           is_bundle: typeof entry.is_bundle === 'boolean' ? entry.is_bundle : null, url: parsedUrl.toString(), domain,
+          attributes: entry.attributes && typeof entry.attributes === 'object' ? entry.attributes : undefined,
+          payable_total_cents: Number.isSafeInteger(offer.payable_total_cents) ? offer.payable_total_cents
+            : Number.isSafeInteger(entry.payable_total_cents) ? entry.payable_total_cents : undefined,
           first_party: offer.first_party === true || entry.first_party === true, availability: offer.availability ?? 'unknown',
           image_url: entry.image_url ?? null }, 'channel3');
         product.marketplace_priority = marketplacePriority(product);
@@ -122,7 +126,7 @@ export function createDiscovery({ fetchImpl = (...args) => fetch(...args), setti
     const safeLimit = Math.min(12, Math.max(1, Number(limit) || 12));
     const queryTerms = new Set([...tokens(query), ...tokens(item_query), ...category_terms.flatMap((term) => [...tokens(term)])]);
     if (!queryTerms.size) return [];
-    const localProducts = settings.INCLUDE_DEMO_LISTINGS ? catalogueProducts().map((product) => withSource(product)) : [];
+    const localProducts = settings.INCLUDE_DEMO_LISTINGS ? catalogueProducts().map((product) => withSource(product, 'curated', settings.APP_BASE_URL)) : [];
     let live = null;
     try { live = await channel3(query, safeLimit, signal, allowed_domains, max_price_cents); }
     catch (error) {

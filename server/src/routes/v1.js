@@ -15,6 +15,7 @@ import { buildUnprofiledTask, parseTaskInstruction, profileLimitsSchema } from '
 import { createProfileService as makeProfileService, ProfileError } from '../mandate/profiles.js';
 import { crossCheckInstructionAmount } from '../llm/mandateParser.js';
 import { checkoutBoundary, checkoutBoundaryError } from '../payments/checkoutBoundary.js';
+import { demoProductUrl } from '../catalogue/productUrl.js';
 import { currentUserId } from '../requestContext.js';
 
 export function createV1Router(overrides = {}) {
@@ -201,7 +202,7 @@ router.post('/mandates/:id/confirm', asyncHandler(async (req, res) => {
 
 function makeObservation(input, mandate, extraction, extractionFlags, sourceProduct = null) {
   const { payment_mode: _clientPaymentMode, simulated: _clientSimulationFlag, ...trustedInput } = input;
-  const domain = new URL(input.url).hostname.toLowerCase();
+  const domain = String(sourceProduct?.domain ?? new URL(input.url).hostname).toLowerCase();
   const product_id = sourceProduct?.product_id ?? input.observation_id;
   const trustedSource = sourceProduct ? (sourceProduct.source ?? 'curated') : 'page';
   const observation = {
@@ -210,12 +211,13 @@ function makeObservation(input, mandate, extraction, extractionFlags, sourceProd
     hidden_text_found: input.hidden_text_found || Object.values(extractionFlags ?? {}).some(Boolean),
   };
   Object.assign(observation, checkoutBoundary(observation));
-  const category = extraction?.category_label ?? input.category_hint ?? mandate.item_category ?? 'unclear';
+  const category = sourceProduct?.category ?? 'unclear';
   const product = {
     product_id, merchant_id: sourceProduct?.merchant_id ?? `external:${domain}`,
     price_cents: input.price_cents, currency: input.currency,
     category, is_bundle: input.bundle_signal ?? null, domain: sourceProduct?.domain ?? domain,
     first_party: sourceProduct?.first_party === true,
+    attributes: sourceProduct?.attributes, payable_total_cents: sourceProduct?.payable_total_cents,
   };
   return { product_id, product, observation };
 }
@@ -238,7 +240,9 @@ async function evaluateObservation(mandate, input, evaluation_id = randomUUID(),
   };
   const decision = evaluate({
     // A standing profile has no task category. Give the single-item policy check its observed category so the legacy add-on guard does not interpret a profile as a missing category mandate.
-    mandate: mandate.item_query === null && mandate.item_category === null ? { ...mandate, item_category: product.category } : mandate,
+    mandate: mandate.item_query === null && mandate.item_category === null
+      && ['mouse', 'keyboard', 'headset', 'monitor', 'webcam'].includes(product.category)
+      ? { ...mandate, item_category: product.category } : mandate,
     proposal, catalogue: new Map([[product_id, product]]),
     extractions: new Map([[product_id, extraction]]),
     sanitizeFlags: new Map([[product_id, extractionResult.flags ?? { zero_width: false, html_comment: false, hidden_style: false }]]),
@@ -301,7 +305,7 @@ router.post('/evaluate', asyncHandler(async (req, res) => {
       const slug = String(catalogueProduct.merchant_id).toLowerCase().replace(/^m_/, '').replace(/[^a-z0-9-]/g, '') || 'catalogue';
       const domain = String(catalogueProduct.domain ?? `${slug}.localhost`).toLowerCase();
       trustedProduct = { ...catalogueProduct, source: 'curated', domain,
-        url: catalogueProduct.url ?? `http://${domain}:3000/demo-store/${encodeURIComponent(catalogueProduct.product_id)}.html`,
+        url: demoProductUrl(catalogueProduct),
         first_party: true, availability: catalogueProduct.availability ?? 'in stock',
         merchant_name: merchant?.name ?? catalogueProduct.merchant_id };
       inputObservation = { observation_id: trustedProduct.product_id, url: trustedProduct.url, domain,
@@ -441,7 +445,8 @@ router.post('/proposals', asyncHandler(async (req, res) => {
     const freshDecision = evaluate({ mandate, proposal: evaluation.proposal,
       catalogue: new Map(products.map(product => [product.product_id, { product_id: product.product_id,
         merchant_id: product.merchant_id, price_cents: product.price_cents, currency: product.currency,
-        category: product.category, is_bundle: product.is_bundle, domain: product.domain, first_party: product.first_party === true } ])),
+        category: product.category, is_bundle: product.is_bundle, domain: product.domain, first_party: product.first_party === true,
+        attributes: product.attributes, payable_total_cents: product.payable_total_cents } ])),
       extractions: new Map(Object.entries(evidence.extractions ?? {})),
       sanitizeFlags: new Map(Object.entries(evidence.sanitize_flags ?? {})),
       captured: listCapturedSkus(mandate.mandate_id).map(sku => ({ mandate_id: mandate.mandate_id, sku })), now: new Date() });

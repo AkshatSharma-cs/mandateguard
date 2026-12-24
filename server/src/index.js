@@ -16,6 +16,7 @@ import testsRouter from './routes/tests.js';
 import { getProduct } from './catalogue/index.js';
 import { createAuthService, createSessionMiddleware, requireAuth, requireCsrf, sessionCookies, clearSessionCookies, AuthError } from './auth.js';
 import { db } from './db.js';
+import { merchantSlug } from './catalogue/productUrl.js';
 
 export { asyncHandler };
 
@@ -84,16 +85,25 @@ app.use((req, res, next) => {
 });
 app.get('/', (_req, res) => res.redirect('/app/'));
 app.use(express.static(publicDirectory));
+app.get('/demo-store/:merchant/:id.html', (req, res) => {
+  const product = getProduct(req.params.id);
+  if (product && merchantSlug(product.merchant_id) !== req.params.merchant) return res.status(404).type('text/plain').send('Demo listing not found.');
+  if (!product) return res.status(404).type('text/plain').send('Demo listing not found.');
+  return renderDemoProduct(res, product);
+});
 app.get('/demo-store/:id.html', (req, res) => {
   const product = getProduct(req.params.id);
   if (!product) return res.status(404).type('text/plain').send('Demo listing not found.');
+  return renderDemoProduct(res, product);
+});
+function renderDemoProduct(res, product) {
   const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character]);
   res.type('html').send(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(product.title)} — Demo Store</title></head>
 <body><main><p>MandateGuard demo store</p><h1>${escapeHtml(product.title)}</h1><p>${escapeHtml(product.description)}</p><p>Price: $${(product.price_cents / 100).toFixed(2)} ${escapeHtml(product.currency)}</p><p>This sample listing is for demonstrating MandateGuard with PayPal Sandbox. It is not a live retailer listing.</p><p><a href="/app/#/console">Return to MandateGuard</a></p></main></body></html>`);
-});
+}
 app.get('/api/health', asyncHandler(async (_req, res) => {
   const result = db.pragma('quick_check');
   const healthy = result.length === 1 && result[0].quick_check === 'ok';

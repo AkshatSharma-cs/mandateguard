@@ -178,7 +178,7 @@ function ContextFact({ value, copy, source, href }: { value: string; copy: strin
   return <motion.div className="context-fact" variants={motionPrefs.fadeUp}><strong>{value}</strong><p>{copy}</p><a href={href} target="_blank" rel="noopener noreferrer" aria-label={`Source for ${value}: ${source}`}>{source}</a></motion.div>;
 }
 
-function productUrl(id: string) { const host = id === 'p_ok_2' ? 'bytebarn.localhost' : 'acme.localhost'; return `http://${host}:3000/demo-store/${id}.html`; }
+function productUrl(id: string) { const merchant = id === 'p_ok_2' ? 'byte' : 'acme'; return `/demo-store/${merchant}/${encodeURIComponent(id)}.html`; }
 
 function AttackResults() {
   const [results, setResults] = useState<Awaited<ReturnType<typeof api.getTestResults>> | null>(null);
