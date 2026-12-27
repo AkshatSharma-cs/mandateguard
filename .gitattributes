@@ -1,0 +1,2 @@
+# Preserve the established migration checksum, including CRLF and final blank line.
+server/migrations/0011_guest_sessions.sql -text whitespace=cr-at-eol,-blank-at-eof
