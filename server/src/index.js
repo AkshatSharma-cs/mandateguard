@@ -8,15 +8,17 @@ import { fileURLToPath } from 'node:url';
 import config from './config.js';
 import mandatesRouter, { asyncHandler } from './routes/mandates.js';
 import agentRouter, { catalogueRouter } from './routes/agent.js';
-import paymentsRouter from './routes/payments.js';
+import paymentsRouter, { paypalWebhook } from './routes/payments.js';
 import auditRouter from './routes/audit.js';
 import companionRouter from './routes/companion.js';
+import discoveryRouter from './routes/discovery.js';
 import v1Router from './routes/v1.js';
 import { getStatus } from './status.js';
 import testsRouter from './routes/tests.js';
 import { getMerchants, getProduct } from './catalogue/index.js';
 import { createAuthService, createSessionMiddleware, requireAuth, requireCsrf, sessionCookies, clearSessionCookies, AuthError } from './auth.js';
-import { db } from './db.js';
+import { db, pool, consumeRateLimit } from './db.js';
+import { migrate } from './migratePostgres.js';
 import { merchantSlug } from './catalogue/productUrl.js';
 
 export { asyncHandler };
@@ -26,6 +28,7 @@ if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
 const publicDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public');
 
 app.use(express.json({ limit: '100kb' }));
+app.post(/^\/api\/paypal\/webhook$/, paypalWebhook);
 app.use((req, _res, next) => {
   req.cookies = Object.fromEntries((req.headers.cookie ?? '').split(';').map((item) => item.trim()).filter(Boolean)
     .map((item) => { const index = item.indexOf('='); let value = item.slice(index + 1); try { value = decodeURIComponent(value); } catch { value = ''; } return [item.slice(0, index), value]; }));
@@ -33,28 +36,50 @@ app.use((req, _res, next) => {
 });
 const auth = createAuthService({ database: db });
 app.use(createSessionMiddleware(auth));
-const authLimiter = (req, res, next) => {
+const authLimiter = asyncHandler(async (req, res, next) => {
   const key = `auth:${req.ip}:${req.path}`;
-  const result = db.prepare(`INSERT INTO rate_limit_buckets(bucket_key,window_start,count,expires_at) VALUES (?, ?, 1, ?)
-    ON CONFLICT(bucket_key) DO UPDATE SET count=CASE WHEN excluded.window_start >= rate_limit_buckets.window_start + 900000 THEN 1 ELSE count + 1 END,
-    window_start=CASE WHEN excluded.window_start >= rate_limit_buckets.window_start + 900000 THEN excluded.window_start ELSE rate_limit_buckets.window_start END,
-    expires_at=excluded.expires_at RETURNING count`).get(key, Date.now(), Date.now() + 900000);
-  if (result.count > 10) return res.status(429).json({ error: { code: 'RATE_LIMITED', message: 'Too many attempts. Try again later.' } });
+  const result = await consumeRateLimit(key, { limit: 10, windowMs: 900000 });
+  if (!result.allowed) return res.status(429).json({ error: { code: 'RATE_LIMITED', message: 'Too many attempts. Try again later.' } });
   next();
-};
-app.post('/api/auth/register', authLimiter, asyncHandler(async (req, res) => {
-  const parsed = z.object({ email: z.string().trim().email().max(254), password: z.string().min(12).max(256) }).strict().safeParse(req.body);
+});
+app.post('/api/auth/register', authLimiter, requireCsrf, asyncHandler(async (req, res) => {
+  const parsed = z.object({ email: z.string().trim().email().max(254), password: z.string().min(12).max(256), preserve_guest: z.boolean().optional() }).strict().safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: { code: 'INVALID_REGISTRATION', message: 'Enter a valid email and a password with at least 12 characters.' } });
-  try { const session = await auth.register({ email: parsed.data.email.toLowerCase(), password: parsed.data.password });
+  if (parsed.data.preserve_guest && !req.auth?.guest) {
+    return res.status(409).json({ error: { code: 'GUEST_REQUIRED', message: 'The guest workspace is no longer available.' } });
+  }
+  try { const session = await auth.register({ email: parsed.data.email.toLowerCase(), password: parsed.data.password,
+    guestSession: parsed.data.preserve_guest ? req.auth : undefined,
+    oldSession: req.auth?.guest ? req.sessionToken : undefined });
     res.setHeader('Set-Cookie', sessionCookies(session)); return res.status(201).json({ user: session.user });
   } catch (error) { if (error instanceof AuthError) return res.status(error.status).json({ error: { code: error.code, message: error.message } }); throw error; }
 }));
-app.post('/api/auth/login', authLimiter, asyncHandler(async (req, res) => {
+app.post('/api/auth/login', authLimiter, requireCsrf, asyncHandler(async (req, res) => {
   const parsed = z.object({ email: z.string().trim().email().max(254), password: z.string().min(1).max(256) }).strict().safeParse(req.body);
   if (!parsed.success) return res.status(401).json({ error: { code: 'INVALID_CREDENTIALS', message: 'Email or password is incorrect.' } });
-  try { const session = await auth.login({ email: parsed.data.email, password: parsed.data.password });
+  try { const session = await auth.login({ email: parsed.data.email, password: parsed.data.password,
+    oldSession: req.auth?.guest ? req.sessionToken : undefined });
     res.setHeader('Set-Cookie', sessionCookies(session)); return res.json({ user: session.user });
   } catch (error) { if (error instanceof AuthError) return res.status(error.status).json({ error: { code: error.code, message: error.message } }); throw error; }
+}));
+app.post('/api/auth/guest', authLimiter, asyncHandler(async (req, res) => {
+  if (req.get('origin') !== new URL(config.APP_BASE_URL).origin) {
+    return res.status(403).json({ error: { code: 'ORIGIN_REJECTED', message: 'Open MandateGuard directly to start a guest workspace.' } });
+  }
+  if (req.auth) {
+    const { user_id, workspace_id, role, guest, email } = req.auth;
+    return res.json({ user: { user_id, workspace_id, role, guest, ...(!guest && { email }) } });
+  }
+  const input = z.object({ restart: z.boolean().optional() }).strict().safeParse(req.body);
+  if (!input.success) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid guest session request.' } });
+  try {
+    const session = await auth.startGuest(req.cookies.mg_session, input.data.restart);
+    res.setHeader('Set-Cookie', sessionCookies(session));
+    return res.status(201).json({ user: session.user });
+  } catch (error) {
+    if (error instanceof AuthError) return res.status(error.status).json({ error: { code: error.code, message: error.message } });
+    throw error;
+  }
 }));
 app.post('/api/auth/demo', authLimiter, asyncHandler(async (req, res) => {
   if (!config.DEMO_MODE) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Not found.' } });
@@ -70,9 +95,9 @@ app.post('/api/auth/demo', authLimiter, asyncHandler(async (req, res) => {
   res.setHeader('Set-Cookie', sessionCookies(session));
   return res.status(201).json({ user: { user_id: session.user.user_id, workspace_id: session.user.workspace_id, role: session.user.role } });
 }));
-app.get('/api/auth/me', (req, res) => req.auth ? res.json({ user: { user_id: req.auth.user_id, email: req.auth.email, workspace_id: req.auth.workspace_id, role: req.auth.role } })
+app.get('/api/auth/me', (req, res) => req.auth ? res.json({ user: { user_id: req.auth.user_id, guest: req.auth.guest, ...(!req.auth.guest && { email: req.auth.email }), workspace_id: req.auth.workspace_id, role: req.auth.role } })
   : res.status(401).json({ error: { code: 'AUTH_REQUIRED', message: 'Sign in to continue.' } }));
-app.post('/api/auth/logout', requireAuth, requireCsrf, (req, res) => { auth.revoke(req.sessionToken); res.setHeader('Set-Cookie', clearSessionCookies()); res.status(204).end(); });
+app.post('/api/auth/logout', requireAuth, requireCsrf, asyncHandler(async (req, res) => { await auth.revoke(req.sessionToken); res.setHeader('Set-Cookie', clearSessionCookies()); res.status(204).end(); }));
 app.use((req, res, next) => {
   const origin = req.get('origin') ?? '';
   if (/^chrome-extension:\/\/[a-p]{32}$/.test(origin)) {
@@ -135,9 +160,8 @@ const demoStoreCss = `
 @media(max-width:760px){.demo-store-header{align-items:flex-start;flex-direction:column;gap:8px;padding-inline:16px}.demo-store-card{grid-template-columns:1fr;padding:24px 18px}.demo-store-summary{order:-1}.demo-store-header-note{font-size:13px}.demo-store-shell{padding-top:20px}}
 `;
 app.get('/api/health', asyncHandler(async (_req, res) => {
-  const result = db.pragma('quick_check');
-  const healthy = result.length === 1 && result[0].quick_check === 'ok';
-  return res.status(healthy ? 200 : 503).json({ status: healthy ? 'ok' : 'degraded', database: healthy ? 'ok' : 'unavailable' });
+  try { await db.query('SELECT 1'); return res.json({ status: 'ok', database: 'ok' }); }
+  catch { return res.status(503).json({ status: 'degraded', database: 'unavailable' }); }
 }));
 app.get('/api/status', asyncHandler(async (_req, res) => res.json(await getStatus())));
 app.use('/v1', (req, res, next) => requireAuth(req, res, () => requireCsrf(req, res, next)));
@@ -146,6 +170,7 @@ app.use('/api', (req, res, next) => {
   return requireAuth(req, res, () => requireCsrf(req, res, next));
 });
 app.use('/api/tests', testsRouter);
+app.use('/api/discovery', discoveryRouter);
 app.use('/api/v1', v1Router);
 app.use('/api/v1', paymentsRouter);
 app.use('/api/mandates', mandatesRouter);
@@ -193,5 +218,11 @@ export { app };
 export default app;
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  app.listen(config.PORT, config.HOST, () => console.log(`MandateGuard listening at http://${config.HOST}:${config.PORT}`));
+  if (!config.DATABASE_URL) throw new Error('DATABASE_URL is required to start MandateGuard; PostgreSQL is the only runtime database.');
+  if (config.NODE_ENV === 'production' || process.env.MIGRATE_ON_START === 'false') await pool.query('SELECT 1 FROM registry_runtime LIMIT 0');
+  else await migrate(pool);
+  const server = app.listen(config.PORT, config.HOST, () => console.log(`MandateGuard listening at http://${config.HOST}:${config.PORT}`));
+  const shutdown = () => server.close(async () => { await db.close(); process.exit(0); });
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
