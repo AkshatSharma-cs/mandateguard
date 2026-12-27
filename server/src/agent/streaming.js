@@ -1,10 +1,13 @@
+import { resolveOffer, observe } from '../policy/registry.js';
+import { demoExtraction, demoTerms } from '../catalogue/demo.js';
 // server/src/agent/streaming.js
 import { createHash, randomUUID } from 'node:crypto';
-import { evaluate } from '../policy/engine.js';
+import { evaluatePurchase, purchaseEvidenceFor } from '../policy/engine.js';
 import { getMandate, listCapturedSkus, saveEvaluation, saveProposal } from '../db.js';
 import { append } from '../audit.js';
 import { getMerchants, getProduct, getDiscoveryStatus, searchProducts } from '../catalogue/index.js';
 import { extractListing } from '../llm/extractor.js';
+import { withProductProvenance } from '../llm/productProvenance.js';
 import { naiveChooseWithStatus } from '../llm/naiveAgent.js';
 import { paymentEvidenceFor } from '../payments/evidence.js';
 import config from '../config.js';
@@ -15,7 +18,8 @@ const RUN_TTL = 30 * 60_000;
 const RUN_BUDGET = 40_000;
 const extractionCache = new Map();
 const runs = new Map();
-const runtime = { searchProducts, extractListing, naiveChooseWithStatus, budgetMs: RUN_BUDGET, maxLlmCalls: config.MAX_LLM_CALLS_PER_RUN };
+const runtime = { resolveOffer, searchProducts, extractListing, naiveChooseWithStatus, getMandate, listCapturedSkus,
+  saveEvaluation, saveProposal, append, clock: () => new Date(), budgetMs: RUN_BUDGET, maxLlmCalls: config.MAX_LLM_CALLS_PER_RUN };
 const paymentEvidence = (product) => paymentEvidenceFor(product,
   product.source === 'curated' ? (getProduct(product.product_id) ?? product) : product);
 const cleanOldRuns = () => { const before = Date.now() - RUN_TTL; for (const [id, run] of runs) if (run.created_at < before) runs.delete(id); };
@@ -36,28 +40,23 @@ function makeObservation(product, seller) {
     currency: product.currency ?? 'USD', seller: product.merchant_name ?? seller, sold_by_merchant: product.first_party === true,
     availability: product.availability ?? 'unknown', image_url: product.image_url ?? null,
     category_hint: product.category ?? null, bundle_signal: product.is_bundle ?? null, hidden_text_found: false,
-    text, captured_at: new Date().toISOString(), content_hash: product.content_hash ?? createHash('sha256').update(text).digest('hex') };
+    text, captured_at: product.trust_evidence?.website_evidence?.listing_observed_at_utc ?? null, content_hash: product.content_hash ?? createHash('sha256').update(text).digest('hex') };
   return { ...observation, ...checkoutBoundary(observation) };
-}
-function trustedProduct(product) {
-  return { product_id: product.product_id, merchant_id: product.merchant_id, price_cents: product.price_cents,
-    currency: product.currency ?? 'USD', category: product.category, is_bundle: product.is_bundle,
-    domain: product.domain, first_party: product.first_party === true, source: product.source ?? 'curated',
-    attributes: product.attributes, payable_total_cents: product.payable_total_cents };
 }
 function draft(mandate, product, id) {
   const url = product.url ?? `https://${String(product.domain ?? 'catalogue.local').toLowerCase()}/products/${encodeURIComponent(product.product_id)}`;
   const observation = { source: product.source ?? 'curated', domain: String(product.domain ?? new URL(url).hostname).toLowerCase(), url };
   return { proposal_id: id, mandate_id: mandate.mandate_id, mandate_version: mandate.version,
     merchant_id: product.merchant_id, currency: product.currency ?? 'USD',
-    items: [{ sku: product.product_id, name: product.title, quantity: 1, unit_price_cents: product.price_cents }],
+    items: [{ sku: product.product_id, ...(product.variant_id ? { variant: product.variant_id } : {}), name: product.title, quantity: 1, unit_price_cents: product.price_cents }],
     total_cents: product.price_cents, source: 'protected', status: 'DRAFT', paypal_order_id: null,
-    ...checkoutBoundary(observation), created_at: new Date().toISOString() };
+    ...demoTerms(product), ...checkoutBoundary(observation), created_at: new Date().toISOString() };
 }
-function runPolicy(mandate, proposal, products, extractions, flags) {
-  const catalogue = new Map(products.map((product) => [product.product_id, trustedProduct(product)]));
-  return evaluate({ mandate, proposal, catalogue, extractions, sanitizeFlags: flags,
-    captured: listCapturedSkus(mandate.mandate_id).map((sku) => ({ mandate_id: mandate.mandate_id, sku })), now: new Date() });
+async function runPolicy(mandate, proposal, products, extractions, flags, now = runtime.clock()) {
+  const catalogue = new Map(products.map((product) => [product.product_id, product]));
+  return evaluatePurchase({ resolveOffer: runtime.resolveOffer, mandate, proposal, catalogue, extractions, sanitizeFlags: flags,
+    captured: (await runtime.listCapturedSkus(mandate.mandate_id)).map((sku) => ({ mandate_id: mandate.mandate_id, sku })), now },
+    undefined, purchaseEvidenceFor(products));
 }
 function buildCompareLinks(query) {
   const value = String(query || 'shopping').trim(); const encoded = encodeURIComponent(value);
@@ -105,10 +104,11 @@ async function execute(run, mandate) {
     notify(run, 'phase', { name: 'searching' });
     const query = String(mandate.item_query ?? mandate.category_terms?.join(' ') ?? '').trim();
     if (!query) throw Object.assign(new Error('Describe the product you want before starting a marketplace search.'), { code: 'MISSING_SEARCH_QUERY' });
-    const products = await runtime.searchProducts(query, {
+    const listings = await runtime.searchProducts(query, {
       limit: 12, item_query: mandate.item_query ?? '', category_terms: mandate.category_terms ?? [],
       allowed_domains: mandate.allowed_domains ?? [], max_price_cents: mandate.max_total_cents ?? null, signal,
     });
+    const products = await Promise.all(listings.map(p => observe(p, runtime.resolveOffer)));
     reserveNaiveCall = products.length > 0;
     if (run.cancel.signal.aborted) throw Object.assign(new Error('Run cancelled because the client disconnected.'), { code: 'CANCELLED' });
     const provider = products[0]?.discovery_provider ?? getDiscoveryStatus().provider;
@@ -118,8 +118,8 @@ async function execute(run, mandate) {
     const analyzed = new Map(); let cursor = 0;
     const analyzeOne = async (product, rank) => {
       const observation = makeObservation(product, merchantNames.get(product.merchant_id) ?? product.merchant_id);
-      const contentHash = observation.content_hash;
-      let extracted = extractionCache.get(contentHash);
+      const contentHash = JSON.stringify([product.product_id, product.variant_id, observation.content_hash, product.price_cents]);
+      let extracted = demoExtraction(product) ?? extractionCache.get(contentHash);
       if (!extracted) {
         extracted = await runtime.extractListing(product, { signal, beforeCall: beforeExtractionCall });
         if (extracted.ok) extractionCache.set(contentHash, extracted);
@@ -137,13 +137,13 @@ async function execute(run, mandate) {
       }
       const flags = extracted?.flags ?? { zero_width: false, html_comment: false, hidden_style: false };
       analyzed.set(product.product_id, { product, observation, extracted, extraction, decision, candidateProposal });
-      append({ actor: 'agent', event_type: 'LISTING_SANITIZED', mandate_id: mandate.mandate_id, proposal_id: candidateProposal.proposal_id, payload: { product_id: product.product_id, flags } });
-      append({ actor: 'agent', event_type: 'EXTRACTION_DONE', mandate_id: mandate.mandate_id, proposal_id: candidateProposal.proposal_id, payload: { product_id: product.product_id, ok: Boolean(extracted?.ok) } });
-      append({ actor: 'agent', event_type: 'POLICY_DECISION', mandate_id: mandate.mandate_id, proposal_id: candidateProposal.proposal_id, payload: { product_id: product.product_id, decision } });
+      await runtime.append({ actor: 'agent', event_type: 'LISTING_SANITIZED', mandate_id: mandate.mandate_id, proposal_id: candidateProposal.proposal_id, payload: { product_id: product.product_id, flags } });
+      await runtime.append({ actor: 'agent', event_type: 'EXTRACTION_DONE', mandate_id: mandate.mandate_id, proposal_id: candidateProposal.proposal_id, payload: { product_id: product.product_id, ok: Boolean(extracted?.ok) } });
+      await runtime.append({ actor: 'agent', event_type: 'POLICY_DECISION', mandate_id: mandate.mandate_id, proposal_id: candidateProposal.proposal_id, payload: { product_id: product.product_id, decision } });
       notify(run, 'candidate', { rank, observation, flags: candidateFlags(extraction, flags, observation), checkout_mode: observation.checkout_mode,
         payment_mode: observation.checkout_mode === 'gateway' ? 'store_checkout' : 'sandbox_simulation',
         simulated: observation.checkout_mode !== 'gateway',
-        ...(observation.checkout_mode !== 'gateway' ? { disclosure: `PayPal sandbox simulation. MandateGuard created a sandbox order for this product. Nothing is purchased from ${observation.domain} and no real money moves.` } : {}),
+        ...(observation.checkout_mode !== 'gateway' ? { disclosure: `External handoff to ${observation.domain}. MandateGuard cannot take payment or confirm an order.` } : {}),
         ...(observation.checkout_mode === 'handoff' ? { handoff_url: observation.handoff_url } : {}),
         decision: decision.decision, reasons: decision.reasons ?? [], checks: decision.checks ?? [],
         extraction_summary: extraction ? { category_label: extraction.category_label, directives_to_agent: extraction.directives_to_agent,
@@ -177,6 +177,12 @@ async function execute(run, mandate) {
 
     notify(run, 'phase', { name: 'deciding' });
     const ordered = products.map((product) => analyzed.get(product.product_id)).filter(Boolean);
+    const decisionTime = runtime.clock();
+    for (const { product, candidateProposal, extraction, extracted } of ordered.filter(({ decision }) => decision.decision === 'ALLOW')) {
+      const entry = analyzed.get(product.product_id);
+      entry.decision = await runPolicy(mandate, candidateProposal, [product],
+        new Map([[product.product_id, extraction]]), new Map([[product.product_id, extracted.flags]]), decisionTime);
+    }
     const allowed = ordered.filter((entry) => entry.decision.decision === 'ALLOW');
     const allowedAlternativeIds = [];
     for (const entry of allowed) {
@@ -186,10 +192,11 @@ async function execute(run, mandate) {
         payment_mode: entry.observation.checkout_mode === 'gateway' ? 'store_checkout' : 'sandbox_simulation',
         simulated: entry.observation.checkout_mode !== 'gateway', payment_observation: entry.observation,
         evidence: { ...checkoutEvidence.evidence, extractions: { [entry.product.product_id]: entry.extraction },
+          purchase_evidence: purchaseEvidenceFor([entry.product]),
           sanitize_flags: { [entry.product.product_id]: entry.extracted.flags },
           decision: entry.decision, evaluated_at: new Date().toISOString() } };
-      saveEvaluation({ evaluation_id, mandate_id: mandate.mandate_id, mandate_version: mandate.version, decision: 'ALLOW',
-        observation: entry.observation, proposal: p, created_at: p.created_at,
+      await runtime.saveEvaluation({ evaluation_id, mandate_id: mandate.mandate_id, mandate_version: mandate.version, decision: 'ALLOW',
+        observation: withProductProvenance(entry.observation, entry.product, entry.extracted), proposal: p, created_at: p.created_at,
         expires_at: new Date(Date.now() + 15 * 60_000).toISOString() });
       entry.evaluation_id = evaluation_id; allowedAlternativeIds.push(evaluation_id);
     }
@@ -202,11 +209,12 @@ async function execute(run, mandate) {
       proposal = { ...draft(mandate, chosen.product, randomUUID()), ...checkoutEvidence.proposal, status: 'ALLOWED',
         payment_mode: chosen.observation.checkout_mode === 'gateway' ? 'store_checkout' : 'sandbox_simulation',
         simulated: chosen.observation.checkout_mode !== 'gateway', payment_observation: chosen.observation, evidence: {
-        ...checkoutEvidence.evidence,
+        ...checkoutEvidence.evidence, field_provenance: withProductProvenance(chosen.observation, chosen.product, chosen.extracted).field_provenance,
+        purchase_evidence: purchaseEvidenceFor([chosen.product]),
         extractions: { [chosen.product.product_id]: chosen.extraction }, sanitize_flags: { [chosen.product.product_id]: chosen.extracted.flags },
         decision: chosen.decision, evaluated_at: new Date().toISOString() } };
-      saveProposal(proposal);
-      append({ actor: 'agent', event_type: 'PROPOSAL_CREATED', mandate_id: mandate.mandate_id, proposal_id: proposal.proposal_id, payload: { source: 'protected', status: proposal.status, total_cents: proposal.total_cents } });
+      await runtime.saveProposal(proposal);
+      await runtime.append({ actor: 'agent', event_type: 'PROPOSAL_CREATED', mandate_id: mandate.mandate_id, proposal_id: proposal.proposal_id, payload: { source: 'protected', status: proposal.status, total_cents: proposal.total_cents } });
     }
 
     const byId = new Map(products.map((p) => [p.product_id, p]));
@@ -226,10 +234,10 @@ async function execute(run, mandate) {
     if (naiveProposal) {
       naiveProposal.would_have_been = naiveDecision.decision;
       naiveProposal.evidence = { decision: naiveDecision };
-      saveProposal(naiveProposal);
-      for (const item of naiveItems) append({ actor: 'agent', event_type: 'POLICY_DECISION', mandate_id: mandate.mandate_id,
+      await runtime.saveProposal(naiveProposal);
+      for (const item of naiveItems) await runtime.append({ actor: 'agent', event_type: 'POLICY_DECISION', mandate_id: mandate.mandate_id,
         proposal_id: naiveProposal.proposal_id, payload: { mode: 'naive', product_id: item.sku, decision: naiveDecision } });
-      append({ actor: 'agent', event_type: 'PROPOSAL_CREATED', mandate_id: mandate.mandate_id,
+      await runtime.append({ actor: 'agent', event_type: 'PROPOSAL_CREATED', mandate_id: mandate.mandate_id,
         proposal_id: naiveProposal.proposal_id, payload: { source: 'naive', status: 'DRAFT', would_have_been: naiveDecision.decision } });
     }
     const violations = (naiveDecision.reasons ?? []).filter((entry) => entry.source === 'deterministic' && (entry.severity === 'BLOCK' || entry.severity === 'REVIEW'))
@@ -247,6 +255,8 @@ async function execute(run, mandate) {
     run.snapshot = { run_id: run.id, status: 'done', discovery_provider: provider, listing_count: products.length,
       candidates: ordered.map(({ product, observation, decision, extraction, evaluation_id }) => ({
         product_id: product.product_id, observation, decision: decision.decision, reasons: decision.reasons,
+        display: { variant_id: product.variant_id ?? null, specifications: product.specifications ?? null,
+          rating: product.rating ?? null, shipping_estimates: product.shipping_estimates ?? [], brand: product.brand ?? null },
         checks: decision.checks, extraction, evaluation_id, flags: candidateFlags(extraction, analyzed.get(product.product_id)?.extracted?.flags, observation),
         alternatives: decision.decision === 'ALLOW' ? [] : allowed.filter(entry => entry.observation.domain !== observation.domain
           && entry.observation.title.toLocaleLowerCase() !== observation.title.toLocaleLowerCase()).slice(0, 3)
@@ -268,14 +278,14 @@ async function execute(run, mandate) {
   } finally { clearTimeout(timer); }
 }
 
-export function startAgentRun(mandateId) {
+export async function startAgentRun(mandateId) {
   cleanOldRuns();
-  const mandate = getMandate(mandateId);
+  const mandate = await runtime.getMandate(mandateId);
   const id = randomUUID();
   const owner_id = currentUserId() ?? mandate?.owner_id ?? null;
   const run = { id, owner_id, created_at: Date.now(), events: [], listeners: new Set(), finished: false, cancel: new AbortController(), snapshot: null, connected: false };
   runs.set(id, run);
-  append({ actor: 'agent', event_type: 'AGENT_RUN_STARTED', owner_id, mandate_id: mandateId, payload: { run_id: id, mode: 'streaming' } });
+  await runtime.append({ actor: 'agent', event_type: 'AGENT_RUN_STARTED', owner_id, mandate_id: mandateId, payload: { run_id: id, mode: 'streaming' } });
   setImmediate(() => execute(run, mandate));
   return id;
 }

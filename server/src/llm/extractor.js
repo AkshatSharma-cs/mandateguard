@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { sanitize } from './sanitize.js';
 import { llmJson } from './provider.js';
+import { normalizeProductEvidence } from './productProvenance.js';
 
 const categories = ['mouse', 'keyboard', 'headset', 'monitor', 'webcam', 'other', 'unclear'];
 export const extractionSchema = z.object({
@@ -41,9 +42,15 @@ export async function extractListing(product, { signal, beforeCall } = {}) {
       || flags.html_comment || flags.hidden_style;
     return { ...rawExtraction, evidence: flagged ? [...rawExtraction.evidence] : [] };
   };
-  if (cache.has(key)) return { ok: true, extraction: finalize(cache.get(key)), flags };
+  const withProvenance = (extraction, selection = {}) => normalizeProductEvidence(product, extraction, selection);
+  if (cache.has(key)) {
+    const cached = cache.get(key);
+    const extraction = finalize(cached.extraction);
+    return { ok: true, extraction, flags, provenance: withProvenance(extraction, cached.selection) };
+  }
   const user = `<listing>${cleanText}</listing>`;
   let result;
+  let selection = {};
   try {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (beforeCall && !beforeCall()) {
@@ -54,7 +61,8 @@ export async function extractListing(product, { signal, beforeCall } = {}) {
         result = { ok: false, error: 'Extraction cancelled', flags, cancelled: true };
         break;
       }
-      const output = await runtime.llmJson({ system, user, temperature: 0, sample_id: `listing:${key}${attempt ? ':retry' : ''}`, signal });
+      const output = await runtime.llmJson({ system, user, temperature: 0, sample_id: `listing:${key}${attempt ? ':retry' : ''}`, signal,
+        onSelection: (value) => { selection = value; } });
       const validated = validateExtraction(output);
       if (validated.success) {
         result = { ok: true, extraction: validated.data, flags };
@@ -68,8 +76,9 @@ export async function extractListing(product, { signal, beforeCall } = {}) {
   // Cache only successful analyses. Provider outages, rate limits, malformed
   // output, and exhausted call budgets must be retried on the next run.
   if (!result.ok) return result;
-  cache.set(key, { ...result.extraction, evidence: [...result.extraction.evidence] });
-  return { ...result, extraction: finalize(result.extraction) };
+  cache.set(key, { extraction: { ...result.extraction, evidence: [...result.extraction.evidence] }, selection });
+  const extraction = finalize(result.extraction);
+  return { ...result, extraction, provenance: withProvenance(extraction, selection) };
 }
 
 export function setExtractorDependenciesForTests(overrides = {}) {
