@@ -3,31 +3,52 @@ services:
     name: mandate-guard
     runtime: node
     plan: free
-    buildCommand: npm ci --include=dev && npm --prefix web ci --include=dev && npm run build:web
+    autoDeployTrigger: off
+    buildCommand: npm ci --omit=dev && npm --prefix web ci --include=dev && npm run build:web
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
-      - key: DEMO_MODE
-        value: "true"
-      - key: ALLOW_EPHEMERAL_SQLITE_DEMO
-        value: "true"
-      - key: DB_PATH
-        value: /tmp/mandateguard-demo.sqlite
       - key: HOST
         value: 0.0.0.0
+      - key: MIGRATE_ON_START
+        value: "false"
+      - key: DEMO_MODE
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: PGSSLMODE
+        value: verify-full
+      - key: PG_POOL_MAX
+        value: "5"
+      - key: APP_BASE_URL
+        sync: false
+      - key: APPROVAL_HMAC_SECRET
+        sync: false
+      - key: APPROVAL_HMAC_KEY_ID
+        value: v1
       - key: LLM_MODE
         value: replay
-      - key: PAYPAL_BASE_URL
-        value: https://api-m.sandbox.paypal.com
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: LLM_API_KEY
+        sync: false
       - key: INCLUDE_DEMO_LISTINGS
         value: "true"
-      - key: PAYPAL_CLIENT_ID
-        value: ""
-      - key: PAYPAL_CLIENT_SECRET
-        value: ""
-      - key: PAYPAL_BUSINESS_EMAIL
-        value: ""
+      - key: SHOPIFY_DISCOVERY_ENABLED
+        value: "false"
       - key: CHANNEL3_API_KEY
-        value: ""
+        sync: false
+      - key: PAYPAL_SANDBOX_ENABLED
+        value: "false"
+      - key: PAYPAL_BASE_URL
+        value: https://api-m.sandbox.paypal.com
+      - key: PAYPAL_CLIENT_ID
+        sync: false
+      - key: PAYPAL_CLIENT_SECRET
+        sync: false
+      - key: PAYPAL_BUSINESS_EMAIL
+        sync: false
+      - key: PAYPAL_WEBHOOK_ID
+        sync: false
