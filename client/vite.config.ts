@@ -8,6 +8,6 @@ export default defineConfig({
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   plugins: [react(), tailwindcss()],
   server: { proxy: { '/api': { target: 'http://localhost:3000', changeOrigin: true }, '/attacks': { target: 'http://localhost:3000', changeOrigin: true } } },
-  build: { outDir: '../public/app', emptyOutDir: true },
+  build: { outDir: 'dist', emptyOutDir: true },
   test: { environment: 'jsdom', setupFiles: './src/test/setup.ts', restoreMocks: true },
 });

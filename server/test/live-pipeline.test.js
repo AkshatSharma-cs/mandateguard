@@ -1,5 +1,5 @@
 // server/test/live-pipeline.test.js
-import test from 'node:test';
+import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { app } from '../src/index.js';
@@ -11,12 +11,27 @@ import { saveMandate } from '../src/db.js';
 import { runInternals, setRunDependenciesForTests, startAgentRun, subscribeAgentRun } from '../src/agent/streaming.js';
 import { db } from '../src/db.js';
 import { createAuthService } from '../src/auth.js';
+import { pool } from '../src/db.js';
+import { migrate } from '../src/migratePostgres.js';
+import { runWithUser } from '../src/requestContext.js';
 
 const authService = createAuthService({ database: db });
-const testSession = await authService.register({ email: `pipeline-${Date.now()}@example.test`, password: 'test-password-long-enough-123' });
-const testUserId = testSession.user.user_id;
-const authHeaders = { cookie: `mg_session=${testSession.rawToken}; mg_csrf=${testSession.csrfToken}`, 'x-csrf-token': testSession.csrfToken };
-test.after(() => { authService.revoke(testSession.rawToken); db.prepare('DELETE FROM users WHERE user_id=?').run(testUserId); });
+let testSession;
+let testUserId;
+let authHeaders;
+before(async () => {
+  await migrate(pool);
+  testSession = await authService.register({ email: `pipeline-${Date.now()}@example.test`, password: 'test-password-long-enough-123' });
+  testUserId = testSession.user.user_id;
+  authHeaders = { cookie: `mg_session=${testSession.rawToken}; mg_csrf=${testSession.csrfToken}`, 'x-csrf-token': testSession.csrfToken };
+});
+after(async () => {
+  if (testSession) {
+    await authService.revoke(testSession.rawToken);
+    await db.query('DELETE FROM users WHERE user_id=$1', [testUserId]);
+  }
+  await db.close();
+});
 
 const flags = { zero_width: false, html_comment: false, hidden_style: false };
 const extraction = { category_label: 'mouse', claimed_price_cents: null, claims_bundle: false, addon_offers: [],
@@ -130,7 +145,7 @@ test('curated discovery URLs use local or deployed application origins without p
 
 test('SSE run events are ordered, late subscribers replay full history, timeout reviews candidates and call cap holds', async (t) => {
   const id = `test-run-${Date.now()}-${Math.random()}`;
-  saveMandate(mandate(id));
+  await runWithUser(testUserId, () => saveMandate(mandate(id)));
   const restore = setRunDependenciesForTests({ searchProducts: async () => [{ ...product, discovery_provider: 'channel3' }],
     extractListing: async (_product, { beforeCall }) => beforeCall() ? { ok: true, extraction, flags } : { ok: false, error: 'budget', flags },
     naiveChooseWithStatus: async ({ beforeCall }) => { beforeCall(); return { choice: { items: [], reasoning: 'test' } }; },
@@ -154,13 +169,13 @@ test('SSE run events are ordered, late subscribers replay full history, timeout 
   const other = await authService.register({ email: `outsider-${Date.now()}@example.test`, password: 'another-test-password-long-123' });
   const stolen = await fetch(`${base}/api/mandates/${encodeURIComponent(id)}`, { headers: { cookie: `mg_session=${other.rawToken}` } });
   assert.equal(stolen.status, 404);
-  authService.revoke(other.rawToken);
-  db.prepare('DELETE FROM users WHERE user_id=?').run(other.user.user_id);
+  await authService.revoke(other.rawToken);
+  await db.query('DELETE FROM users WHERE user_id=$1', [other.user.user_id]);
 });
 
 test('run budget preserves deterministic blocks and SSE disconnect aborts pending work', async (t) => {
   const id = `budget-run-${Date.now()}-${Math.random()}`;
-  saveMandate(mandate(id));
+  await runWithUser(testUserId, () => saveMandate(mandate(id)));
   const restore = setRunDependenciesForTests({ searchProducts: async () => [{ ...product, discovery_provider: 'curated' }],
     extractListing: async (_product, { signal, beforeCall }) => {
       beforeCall();
@@ -177,10 +192,10 @@ test('run budget preserves deterministic blocks and SSE disconnect aborts pendin
   assert.ok(candidate.reasons.some((reason) => reason.code === 'EXTRACTOR_FAILED'));
 
   const disconnectId = `disconnect-run-${Date.now()}-${Math.random()}`;
-  saveMandate(mandate(disconnectId));
+  await runWithUser(testUserId, () => saveMandate(mandate(disconnectId)));
   const disconnectRestore = setRunDependenciesForTests({ searchProducts: async () => new Promise(() => {}), budgetMs: 1000 });
   t.after(disconnectRestore);
-  const disconnectRun = startAgentRun(disconnectId);
+  const disconnectRun = await runWithUser(testUserId, () => startAgentRun(disconnectId));
   const responseStub = { writes: [], write(value) { this.writes.push(value); }, end() {} };
   const unsubscribe = subscribeAgentRun(disconnectRun, responseStub);
   unsubscribe();
@@ -192,7 +207,7 @@ test('naive comparison retries once and reports no choice without a fallback', a
   const productSet = [{ ...product, discovery_provider: 'curated' }];
   const runScenario = async (naiveChooseWithStatus, runTag) => {
     const id = `naive-${runTag}-${Date.now()}-${Math.random()}`;
-    saveMandate(mandate(id));
+    await runWithUser(testUserId, () => saveMandate(mandate(id)));
     const restore = setRunDependenciesForTests({ searchProducts: async () => productSet,
       extractListing: async () => ({ ok: true, extraction, flags }), naiveChooseWithStatus, maxLlmCalls: 20, budgetMs: 1000 });
     t.after(restore);

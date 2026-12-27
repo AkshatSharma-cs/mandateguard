@@ -19,10 +19,10 @@ const idParams = z.object({}).strict();
 
 router.post('/run', asyncHandler(async (req, res) => {
   const body = validate(z.object({ mandate_id: z.string().min(1).max(128) }).strict(), req.body);
-  const mandate = getMandate(body.mandate_id);
+  const mandate = await getMandate(body.mandate_id);
   if (!mandate) return res.status(409).json({ error: { code: 'MANDATE_NOT_FOUND', message: 'Mandate does not exist' } });
   if (mandate.status !== 'active') return res.status(409).json({ error: { code: 'MANDATE_INACTIVE', message: 'Mandate must be active' } });
-  return res.status(202).json({ run_id: startAgentRun(mandate.mandate_id) });
+  return res.status(202).json({ run_id: await startAgentRun(mandate.mandate_id) });
 }));
 router.get('/runs/:id/events', asyncHandler(async (req, res) => {
   const parsed = z.object({ id: z.string().uuid() }).strict().safeParse(req.params);

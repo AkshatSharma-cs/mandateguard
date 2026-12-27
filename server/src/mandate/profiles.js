@@ -15,12 +15,13 @@ export class ProfileError extends Error {
 
 export function createProfileService({ database = defaultDb, append = defaultAppend, getMandate = defaultGetMandate,
   listMandates = defaultListMandates, saveMandate = defaultSaveMandate } = {}) {
-  function ownerProfiles(ownerId) {
+  async function ownerProfiles(ownerId, executor = database) {
     ownerId = currentUserId() ?? ownerId;
-    return listMandates({ owner_id: ownerId }).filter((mandate) => mandate.kind === 'profile' && mandate.owner_id === ownerId);
+    return (await listMandates({ owner_id: ownerId }, executor)).filter((mandate) => mandate.kind === 'profile' && mandate.owner_id === ownerId);
   }
 
   async function createProfile(input, { now = new Date(), owner_id = 'local-user' } = {}) {
+    owner_id = currentUserId() ?? owner_id;
     let limits;
     let instruction = '';
     if (typeof input === 'string') {
@@ -37,65 +38,72 @@ export function createProfileService({ database = defaultDb, append = defaultApp
     let profile;
     try { profile = buildProfile(parsed.data, { now, owner_id, instruction }); }
     catch (cause) { throw new ProfileError('INVALID_PROFILE', cause.message, 422); }
-    saveMandate(profile);
-    append({ actor: 'user', event_type: 'PROFILE_PROPOSED', mandate_id: profile.mandate_id, payload: { owner_id, status: profile.status } });
+    await database.transaction(async (tx) => {
+      await saveMandate(profile, tx);
+      await append({ actor: 'user', event_type: 'PROFILE_PROPOSED', owner_id, mandate_id: profile.mandate_id, payload: { owner_id, status: profile.status } }, tx);
+    });
     return profile;
   }
 
-  function confirmProfile(profileId, { owner_id = 'local-user', now = new Date() } = {}) {
+  async function confirmProfile(profileId, { owner_id = 'local-user', now = new Date() } = {}) {
     owner_id = currentUserId() ?? owner_id;
-    const profile = getMandate(profileId);
+    const profile = await getMandate(profileId, database, owner_id);
     if (!profile || profile.kind !== 'profile' || profile.owner_id !== owner_id) throw new ProfileError('PROFILE_NOT_FOUND', 'Profile not found.', 404);
     if (profile.status !== 'pending_confirmation') throw new ProfileError('INVALID_PROFILE_STATE', 'Only a pending profile can be confirmed.', 409);
     const confirmed_at = new Date(now).toISOString();
     const confirmed = { ...profile, status: 'active', confirmed_at, confirmed_by: 'user' };
-    saveMandate(confirmed);
-    append({ actor: 'user', event_type: 'PROFILE_CONFIRMED', mandate_id: profileId, payload: { owner_id, confirmed_at } });
+    await database.transaction(async (tx) => {
+      await saveMandate(confirmed, tx);
+      await append({ actor: 'user', event_type: 'PROFILE_CONFIRMED', owner_id, mandate_id: profileId, payload: { owner_id, confirmed_at } }, tx);
+    });
     return confirmed;
   }
 
-  function listProfiles({ owner_id = 'local-user' } = {}) {
+  async function listProfiles({ owner_id = 'local-user' } = {}) {
     owner_id = currentUserId() ?? owner_id;
     return ownerProfiles(owner_id);
   }
 
-  function setDefault(profileId, { owner_id = 'local-user', now = new Date() } = {}) {
+  async function setDefault(profileId, { owner_id = 'local-user', now = new Date() } = {}) {
     owner_id = currentUserId() ?? owner_id;
-    const profile = getMandate(profileId);
+    const profile = await getMandate(profileId, database, owner_id);
     if (!profile || profile.kind !== 'profile' || profile.owner_id !== owner_id) throw new ProfileError('PROFILE_NOT_FOUND', 'Profile not found.', 404);
     const expiry = Date.parse(profile.expires_at);
     if (profile.status !== 'active' || !Number.isFinite(expiry) || expiry <= new Date(now).getTime()) throw new ProfileError('PROFILE_INACTIVE', 'Only a confirmed, unexpired profile can be the default.', 409);
-    const profiles = ownerProfiles(owner_id);
-    const transaction = database.transaction(() => {
+    await database.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`profile-default:${owner_id}`]);
+      const profiles = await ownerProfiles(owner_id, tx);
       for (const entry of profiles) {
         const is_default = entry.mandate_id === profileId;
-        if (entry.is_default !== is_default) saveMandate({ ...entry, is_default });
+        if (entry.is_default !== is_default) await saveMandate({ ...entry, is_default }, tx);
       }
+      await append({ actor: 'user', event_type: 'DEFAULT_PROFILE_CHANGED', owner_id, mandate_id: profileId, payload: { owner_id } }, tx);
     });
-    transaction();
-    const selected = getMandate(profileId);
-    append({ actor: 'user', event_type: 'DEFAULT_PROFILE_CHANGED', mandate_id: profileId, payload: { owner_id } });
+    const selected = await getMandate(profileId, database, owner_id);
     return selected;
   }
 
-  function createDerivedTaskMandate(profile, parsed, { now = new Date(), owner_id = profile.owner_id ?? 'local-user', instruction = '', force_confirmation = false } = {}) {
+  async function createDerivedTaskMandate(profile, parsed, { now = new Date(), owner_id = profile.owner_id ?? 'local-user', instruction = '', force_confirmation = false } = {}) {
+    owner_id = currentUserId() ?? owner_id;
     const derived = deriveTask(profile, parsed, { now, owner_id });
     const forcePending = force_confirmation && derived.within_profile;
     const mandate = { ...derived.mandate, original_instruction: instruction,
       ...(forcePending ? { status: 'pending_confirmation', confirmed_at: null, confirmed_by: null } : {}) };
     const notes = derived.exceeded.map((limit) => `Requested ${limit} exceeds the confirmed profile; user confirmation is required.`);
-    saveMandate(mandate);
-    if (derived.within_profile && !forcePending) {
-      append({ actor: 'user', event_type: 'MANDATE_AUTO_ACTIVATED', mandate_id: mandate.mandate_id,
+    await database.transaction(async (tx) => {
+      await saveMandate(mandate, tx);
+      if (derived.within_profile && !forcePending) {
+        await append({ actor: 'user', event_type: 'MANDATE_AUTO_ACTIVATED', owner_id, mandate_id: mandate.mandate_id,
         payload: { parent_profile_id: profile.mandate_id, limits: {
           max_total_cents: mandate.max_total_cents, allow_bundles: mandate.allow_bundles,
           allow_addons: mandate.allow_addons, require_first_party: mandate.require_first_party,
           allowed_domains: mandate.allowed_domains,
-        } } });
-    } else {
-      append({ actor: 'user', event_type: 'MANDATE_PROPOSED', mandate_id: mandate.mandate_id,
-        payload: { parent_profile_id: profile.mandate_id, exceeded: derived.exceeded, numeric_crosscheck: forcePending } });
-    }
+        } } }, tx);
+      } else {
+        await append({ actor: 'user', event_type: 'MANDATE_PROPOSED', owner_id, mandate_id: mandate.mandate_id,
+          payload: { parent_profile_id: profile.mandate_id, exceeded: derived.exceeded, numeric_crosscheck: forcePending } }, tx);
+      }
+    });
     return { ...derived, within_profile: derived.within_profile && !forcePending, mandate, notes };
   }
 

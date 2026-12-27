@@ -5,6 +5,8 @@ import { getMerchants, getProducts } from './index.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { getDomain } from 'tldts';
+import { decimalToCents, supportsCents } from '../llm/productProvenance.js';
+import { createShopifySearch } from './providers/shopify.js';
 
 const tokens = (value) => new Set(String(value ?? '').toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter((part) => part.length > 1));
 // trusted_domains.json is editable configuration for source labeling, not a safety guarantee.
@@ -37,14 +39,11 @@ function pageRows(body) {
 }
 function priceInCents(value) {
   if (value && typeof value === 'object') {
-    return priceInCents(value.amount ?? value.value ?? value.price ?? value.minor_units);
+    if (value.minor_units != null) return Number.isSafeInteger(value.minor_units) && value.minor_units > 0 ? value.minor_units : null;
+    return priceInCents(value.amount ?? value.value ?? value.price);
   }
-  if (typeof value === 'string') {
-    const normalized = value.trim().replace(/[^\d.,-]/g, '').replace(/,(?=\d{3}(?:\D|$))/g, '').replace(',', '.');
-    value = Number(normalized);
-  }
-  if (!Number.isFinite(value) || value <= 0) return null;
-  return Math.round(value * 100);
+  const cents = decimalToCents(value);
+  return cents !== null && cents > 0 ? cents : null;
 }
 function normalizeCategory(value) {
   const text = String(value ?? '').toLocaleLowerCase();
@@ -57,7 +56,8 @@ function withSource(product, source = 'curated', baseUrl = config.APP_BASE_URL) 
   const merchantSlug = String(product.merchant_id ?? 'catalogue').toLowerCase().replace(/^m_/, '').replace(/[^a-z0-9-]/g, '') || 'catalogue';
   const domain = String(product.domain ?? `${merchantSlug}.localhost`).toLowerCase();
   return { ...product, source, domain,
-    url: source === 'curated' ? demoProductUrl(product, baseUrl) : product.url,
+    url: source === 'curated' && product.provider !== 'mg_demo' ? demoProductUrl(product, baseUrl) : product.url,
+    url_generated: !product.url,
     marketplace_priority: marketplacePriority({ ...product, domain }) };
 }
 function diverse(products, limit) {
@@ -74,6 +74,7 @@ function diverse(products, limit) {
 export function createDiscovery({ fetchImpl = (...args) => fetch(...args), settings = config,
   catalogueProducts = getProducts, merchants = getMerchants } = {}) {
   let lastProvider = settings.CHANNEL3_API_KEY ? 'channel3' : 'curated';
+  const searchShopify = createShopifySearch({ fetchImpl, settings });
   async function channel3(query, limit, signal, allowedDomains = [], maxPriceCents = null) {
     if (!settings.CHANNEL3_API_KEY) return null;
     const filters = {};
@@ -97,18 +98,27 @@ export function createDiscovery({ fetchImpl = (...args) => fetch(...args), setti
         const rawCents = offer.price_cents ?? entry.price_cents;
         const rawPrice = offer.price ?? entry.price;
         const price_cents = Number.isSafeInteger(rawCents) ? rawCents : priceInCents(rawPrice);
+        const currency = offer.currency ?? offer.price?.currency ?? entry.currency;
         const url = offer.url ?? entry.url ?? entry.product_url;
-        if (!entry.title || !Number.isSafeInteger(price_cents) || price_cents <= 0 || !url) return;
+        if (!entry.title || !Number.isSafeInteger(price_cents) || price_cents <= 0 || !url
+          || !supportsCents(currency)) return;
         let parsedUrl; try { parsedUrl = new URL(url); } catch { return; }
         if (!['http:', 'https:'].includes(parsedUrl.protocol)) return;
-        const domain = registrableDomain(String(offer.domain ?? parsedUrl.hostname));
+        const domain = parsedUrl.hostname;
+        if (offer.domain && registrableDomain(offer.domain) !== registrableDomain(domain)) return;
         if (!domain) return;
         const sellerValue = offer.merchant?.name ?? offer.merchant ?? offer.seller?.name ?? offer.seller ?? offer.name ?? domain;
         const seller = String(sellerValue);
         const merchant_id = String(offer.merchant_id ?? entry.merchant_id ?? merchantList.get(seller.toLowerCase()) ?? `store:${registrableDomain(domain)}`);
         const product = withSource({ product_id: `${String(entry.id ?? entry.product_id ?? `channel3-${index}`)}@${registrableDomain(domain) || offerIndex}`,
+          provider: 'channel3', provider_seller_id: offer.merchant_id,
+          listing_id: offer.listing_id, variant_id: offer.variant_id,
+          observed_at: (offer.price_cents != null || offer.price != null) && offer.url ? offer.observed_at : null,
           merchant_id, merchant_name: seller, title: String(entry.title), description: String(entry.description ?? ''),
-          brand: String(entry.brand ?? ''), price_cents, currency: String(offer.currency ?? offer.price?.currency ?? entry.currency ?? 'USD'),
+          brand: String(entry.brand ?? ''), price_cents, currency: currency.trim().toUpperCase(),
+          source_fields: { price: rawCents ?? rawPrice ?? null, currency, url,
+            merchant: offer.merchant?.name ?? offer.merchant ?? offer.seller?.name ?? offer.seller ?? null },
+          specifications: entry.specifications ?? null,
           category: normalizeCategory(entry.category ?? entry.category_hint),
           is_bundle: typeof entry.is_bundle === 'boolean' ? entry.is_bundle : null, url: parsedUrl.toString(), domain,
           attributes: entry.attributes && typeof entry.attributes === 'object' ? entry.attributes : undefined,
@@ -122,7 +132,14 @@ export function createDiscovery({ fetchImpl = (...args) => fetch(...args), setti
     });
     return results;
   }
-  async function searchProducts(query, { limit = 12, item_query = query, category_terms = [], allowed_domains = [], max_price_cents = null, signal } = {}) {
+  async function searchProducts(query, { limit = 12, item_query = query, category_terms = [], allowed_domains = [],
+    max_price_cents = null, max_price_comparator = 'LTE', variant_id = null, discovery_only = false, signal } = {}) {
+    // Purchase-evaluation callers still use the legacy path. A preview must opt in explicitly.
+    if (discovery_only === true) {
+      if (!settings.SHOPIFY_DISCOVERY_ENABLED) return [];
+      return searchShopify(query, { limit, signal, allowedDomains: allowed_domains, maxPriceCents: max_price_cents,
+        priceComparator: max_price_comparator, variantId: variant_id });
+    }
     const safeLimit = Math.min(12, Math.max(1, Number(limit) || 12));
     const queryTerms = new Set([...tokens(query), ...tokens(item_query), ...category_terms.flatMap((term) => [...tokens(term)])]);
     if (!queryTerms.size) return [];

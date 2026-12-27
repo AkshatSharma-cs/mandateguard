@@ -30,7 +30,7 @@ router.post('/analyze', asyncHandler(async (req, res) => {
     throw error;
   }
   const { mandate_id, listing } = parsed.data;
-  const mandate = getMandate(mandate_id);
+  const mandate = await getMandate(mandate_id);
   if (!mandate || mandate.status !== 'active' || Date.parse(mandate.expires_at) <= Date.now()) {
     return res.status(409).json({ error: { code: 'MANDATE_INACTIVE', message: 'Choose an active, unexpired mandate.' } });
   }
@@ -87,7 +87,7 @@ router.post('/analyze', asyncHandler(async (req, res) => {
   review('SOURCE_UNVERIFIED', 'deterministic', 'Confirm the seller and final checkout price on the merchant page.');
   const decision = reasons.some(item => item.severity === 'BLOCK') ? 'BLOCK' : 'REVIEW';
   const source = new URL(listing.url).hostname;
-  append({ actor: 'user', event_type: 'COMPANION_LISTING_ANALYZED', mandate_id, proposal_id: null,
+  await append({ actor: 'user', event_type: 'COMPANION_LISTING_ANALYZED', mandate_id, proposal_id: null,
     payload: { source, decision, extraction_ok: extractionResult.ok } });
 
   return res.json({

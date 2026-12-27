@@ -2,11 +2,13 @@ import { Pool } from 'pg';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import config from './config.js';
 
 export function createMigrationPool(connectionString = process.env.DATABASE_URL) {
   if (!connectionString) throw new Error('DATABASE_URL is required for PostgreSQL migrations.');
-  return new Pool({ connectionString, max: 1, connectionTimeoutMillis: 10_000,
-    idleTimeoutMillis: 10_000, ssl: { rejectUnauthorized: true }, application_name: 'mandateguard-migrations' });
+  const ssl = config.PGSSLMODE === 'disable' ? false : { rejectUnauthorized: config.PGSSLMODE === 'verify-full' };
+  return new Pool({ connectionString, max: 1, connectionTimeoutMillis: config.PG_CONNECTION_TIMEOUT_MS,
+    idleTimeoutMillis: config.PG_IDLE_TIMEOUT_MS, ssl, application_name: 'mandateguard-migrations' });
 }
 
 export async function migrate(pool, directory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../migrations')) {

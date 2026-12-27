@@ -1,58 +1,158 @@
-import { FormEvent, Suspense, lazy, useEffect, useState } from 'react';
+import { type FormEvent, Suspense, lazy, useEffect, useState } from 'react';
+import PayPalCheckout from './components/PayPalCheckout';
 import { Footer, Header } from './components/SiteShell';
 import { Skeleton } from './components/ui';
-import { Home } from './pages/Home';
+import { ApiError } from './api/client';
+import { About } from './pages/About';
+import { Shop } from './pages/Shop';
+// Strip provider query parameters before rendering. Only the server determines payment status.
+const returned = new URLSearchParams(location.search);
+const action = returned.get('payment');
+if (action === 'return' || action === 'cancel') {
+  const id = encodeURIComponent(returned.get('proposal') ?? '');
+  history.replaceState(null, '', location.pathname + '#/payment?payment=' + action + '&proposal=' + id);
+}
+const Activity = lazy(() => import('./pages/Activity'));
+function Guide() {
+  return <section className="workspace container history">
+    <h1>How it works</h1>
+    <h3><a href="#/">Shop</a></h3>
+    <p>Compare up to three listings. Follow the retailer link to check final prices and availability.</p>
+    <h3><a href="#/console">Mandates</a></h3>
+    <p>Set a budget and shopping rules. Check the product and variant before approving. Only enrolled demonstration products can use PayPal Sandbox when available. No real money is transferred.</p>
+    <h3><a href="#/audit">Activity</a></h3>
+    <p>Review decisions and manage existing approvals.</p>
+    <h3><a href="#/preferences">Settings</a></h3>
+    <p>Save default limits for new mandates.</p>
+  </section>;
+}
 
 const ConsolePage = lazy(() => import('./pages/Console'));
 const TestsPage = lazy(() => import('./pages/Tests'));
 const PreferencesPage = lazy(() => import('./pages/Preferences'));
 
+type User = { email?: string; guest?: boolean };
+const csrf = () => decodeURIComponent(document.cookie.split('; ').find(v => v.startsWith('mg_csrf='))?.slice(8) ?? '');
+
+async function session(): Promise<User | null> {
+  const response = await fetch('/api/auth/me', { credentials: 'same-origin' });
+  if (response.status === 401) return null;
+  if (!response.ok) throw Error('Could not check your session. Try again.');
+  return (await response.json()).user;
+}
+
+let guestRequest: Promise<User> | undefined;
+function startGuest(restart = false): Promise<User> {
+  const start = async () => {
+    const existing = await session();
+    if (existing) return existing;
+    const response = await fetch('/api/auth/guest', { method: 'POST', credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' }, body: JSON.stringify({ restart }) });
+    const result = await response.json();
+    if (!response.ok) throw new ApiError(result.error?.code ?? 'GUEST_UNAVAILABLE', result.error?.message ?? 'Could not start a guest workspace.', response.status);
+    return result.user as User;
+  };
+  guestRequest ??= (navigator.locks ? navigator.locks.request('mandateguard-guest-session', start).then(result => result) : start())
+    .finally(() => { guestRequest = undefined; });
+  return guestRequest;
+}
+
 export default function App() {
   const [hash, setHash] = useState(window.location.hash || '#/');
-  const [user, setUser] = useState<{ email: string } | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [busy, setBusy] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState('');
-  const [registering, setRegistering] = useState(false);
-  const [demoMode, setDemoMode] = useState(false);
+  const [returnTo, setReturnTo] = useState('#/');
+  const registering = hash === '#/register';
+  const authPage = registering || hash === '#/sign-in';
+  const paymentPage = hash.startsWith('#/payment?');
+  const workspacePage = /^#\/(console|audit|preferences|tests)(\?|$)/.test(hash);
+
   useEffect(() => {
-    Promise.all([
-      fetch('/api/status').then(response => response.ok ? response.json() : null),
-      fetch('/api/auth/me', { credentials: 'same-origin' }),
-    ]).then(async ([status, session]) => {
-      const isDemo = status?.demo_mode === true;
-      setDemoMode(isDemo);
-      if (session.ok) {
-        setUser((await session.json()).user);
-      } else if (isDemo) {
-        const response = await fetch('/api/auth/demo', { method: 'POST', credentials: 'same-origin' });
-        if (!response.ok) throw new Error('Could not start a private demo workspace. Reload to try again.');
-        setUser((await response.json()).user);
-      }
-    }).catch((error) => setAuthError(error instanceof Error ? error.message : 'Could not check your session.'))
-      .finally(() => setAuthReady(true));
+    session().then(setUser).catch(error => setAuthError(error.message)).finally(() => setAuthReady(true));
   }, []);
+  async function ensureGuest(restart = false) {
+    if (user) return user;
+    const identity = await startGuest(restart);
+    setUser(identity);
+    return identity;
+  }
   useEffect(() => {
-    const update = () => setHash(window.location.hash || '#/');
+    if (!authReady || user || !workspacePage) return;
+    startGuest().then(setUser).catch(error => setAuthError(error.message));
+  }, [authReady, user, workspacePage, hash]);
+  useEffect(() => {
+    const update = () => { setHash(window.location.hash || '#/'); setAuthError(''); window.scrollTo(0, 0); };
     window.addEventListener('hashchange', update);
     return () => window.removeEventListener('hashchange', update);
   }, []);
 
   async function submitAuth(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setAuthError('');
+    event.preventDefault(); setAuthError(''); setBusy(true);
     const form = new FormData(event.currentTarget);
     try {
-      const response = await fetch(`/api/auth/${registering ? 'register' : 'login'}`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email: form.get('email'), password: form.get('password') }) });
+      const response = await fetch(`/api/auth/${registering ? 'register' : 'login'}`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-csrf-token': csrf() },
+        body: JSON.stringify({ email: form.get('email'), password: form.get('password'),
+          ...(registering && user?.guest && { preserve_guest: form.has('preserve') }) }) });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload?.error?.message ?? 'Sign in failed.');
-      setUser(payload.user);
+      setUser(payload.user); window.location.hash = returnTo;
     } catch (error) { setAuthError(error instanceof Error ? error.message : 'Sign in failed.'); }
+    finally { setBusy(false); }
   }
   async function signOut() {
     const csrf = document.cookie.split('; ').find((entry) => entry.startsWith('mg_csrf='))?.slice('mg_csrf='.length);
-    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': decodeURIComponent(csrf ?? '') } });
-    setUser(null);
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': decodeURIComponent(csrf ?? '') } });
+      if (!response.ok && response.status !== 401) throw Error();
+      const destination = user?.guest ? '#/' : '#/sign-in';
+      setHash(destination);
+      window.location.hash = destination;
+      setAuthError(''); setReturnTo('#/'); setUser(null);
+    } catch { setAuthError('Could not sign out. Please try again.'); }
   }
-  const page = hash.startsWith('#/console') ? <ConsolePage /> : hash.startsWith('#/tests') ? <TestsPage /> : hash.startsWith('#/preferences') ? <PreferencesPage /> : <Home />;
-  return <><Header />{demoMode && <div role="note" className="container" style={{ paddingTop: 8, paddingBottom: 8, color: '#704800', background: '#fff5d6', fontSize: 14 }}>Temporary demo: data may reset after a restart or redeploy. Use test information only; do not enter real or sensitive personal data.</div>}{authReady && user && !demoMode && <div className="container" style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 12, paddingTop: 8, fontSize: 14 }}><span>{user.email}</span><button className="button button-outline button-sm" type="button" onClick={() => void signOut()}>Sign out</button></div>}<main>{!authReady ? <div className="container page-loading"><Skeleton width="40%" height={48} label="Checking your session" /></div> : !user && demoMode ? <div role="alert" className="container" style={{ paddingTop: 64, paddingBottom: 80 }}>{authError || 'Starting your private demo workspace…'}</div> : !user ? <section className="container" style={{ maxWidth: 460, paddingTop: 64, paddingBottom: 80 }}><h1>{registering ? 'Create your account' : 'Sign in to MandateGuard'}</h1><p>Your shopping requests, mandates and approvals stay in your personal workspace.</p><form onSubmit={submitAuth} style={{ display: 'grid', gap: 16 }}><label>Email<input className="form-control" type="email" name="email" autoComplete="email" required maxLength={254} /></label><label>Password<input className="form-control" type="password" name="password" autoComplete={registering ? 'new-password' : 'current-password'} required minLength={registering ? 12 : 1} maxLength={256} /></label>{registering && <small>Use at least 12 characters.</small>}{authError && <p role="alert">{authError}</p>}<button className="button button-primary" type="submit">{registering ? 'Create account' : 'Sign in'}</button></form><p><button className="button button-outline button-sm" type="button" onClick={() => { setRegistering(!registering); setAuthError(''); }}>{registering ? 'Already have an account? Sign in' : 'New to MandateGuard? Create an account'}</button></p></section> : <Suspense fallback={<div className="container page-loading"><Skeleton width="40%" height={48} label="Loading page" /><Skeleton width="100%" height={240} label="Loading page" /></div>}>{page}</Suspense>}</main><Footer /></>;
+  const page = hash.startsWith('#/payment?') ? <section className="workspace container history">
+    <h1>Review payment</h1>
+    <PayPalCheckout key={hash} id={new URLSearchParams(hash.split('?')[1]).get('proposal') ?? ''}
+      cancelled={hash.includes('payment=cancel')} />
+    <a href="#/audit">View Activity</a>
+  </section> : hash.startsWith('#/console') ? <ConsolePage key={hash} />
+    : hash.startsWith('#/tests') ? <TestsPage />
+    : hash.startsWith('#/preferences') ? <PreferencesPage email={user?.email} guest={user?.guest} endGuestSession={signOut} />
+    : hash.startsWith('#/audit') ? <Activity /> : hash === '#/about' ? <About /> : hash === '#how' ? <Guide /> : <Shop ensureGuest={() => ensureGuest()} restartGuest={() => ensureGuest(true)} />;
+  return <>
+      <Header hash={hash} email={user?.email} signedIn={!!user} guest={user?.guest} signOut={signOut} />
+      {(!user || user.guest) && !authPage && hash !== '#/about' && <aside className="container guest-note">
+        <span>You’re browsing as a guest. Create an account to keep your workspace. Sandbox transactions and audit records may be retained.</span>
+        <a href="#/sign-in" onClick={() => setReturnTo(hash)}>Sign in</a>
+        <a href="#/register" onClick={() => setReturnTo(hash)}>Create account</a>
+      </aside>}
+      <main>{user && !authPage && authError && <p className="container" role="alert">{authError}</p>}{authPage ? <section className="container workspace auth">
+      <h1>{registering ? 'Create your account' : 'Sign in to MandateGuard'}</h1>
+      <p>Your shopping requests, mandates and approvals stay in your personal workspace.</p>
+      <form onSubmit={submitAuth} className="stack">
+      <label>Email<input className="form-control" type="email" name="email" autoComplete="email" required maxLength={254} />
+      </label>
+      <label>Password<input className="form-control" type="password" name="password" autoComplete={registering ? 'new-password' : 'current-password'} required minLength={registering ? 12 : 1} maxLength={256} />
+      </label>{registering && user?.guest && <label className="tick guest-preserve"><input type="checkbox" name="preserve" defaultChecked /> Keep my guest workspace</label>}{registering && <small>Use at least 12 characters.</small>}{authError && <p role="alert">{authError}</p>}
+      <button disabled={busy} className="button button-primary" type="submit">{busy ? 'Please wait…' : registering ? 'Create account' : 'Sign in'}</button>
+      </form>
+      <p>
+      <a href={registering ? '#/sign-in' : '#/register'}>{registering ? 'Already have an account? Sign in' : 'New to MandateGuard? Create an account'}</a>
+      </p>
+      </section> : paymentPage && !user ? <section className="container workspace">
+        <h1>Review payment</h1>
+        <p>{authReady ? 'This payment needs its original session. Sign in if you placed it from an account.' : 'Checking your session…'}</p>
+        {authReady && <a href="#/sign-in" onClick={() => setReturnTo(hash)}>Sign in</a>}
+      </section> : workspacePage && !user ? <section className="container workspace">
+        {authError ? <><p role="alert">{authError}</p><button onClick={() => {
+          setAuthError(''); void ensureGuest(true).catch(error => setAuthError(error.message));
+        }}>Start a new guest workspace</button></> : <p role="status">Opening your workspace…</p>}
+      </section> : <Suspense fallback={<div className="container page-loading">
+      <Skeleton width="40%" height={48} label="Loading page" />
+      <Skeleton width="100%" height={240} label="Loading page" />
+      </div>}>{page}</Suspense>}</main>
+      <Footer />
+      </>;
 }

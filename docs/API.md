@@ -5,7 +5,7 @@ The V3 endpoints are available under `/v1`, `/api/v1`, and gateway aliases under
 
 ## Profiles
 
-Profiles store standing limits. Creating a profile always returns `pending_confirmation`; call the confirm endpoint after reviewing its values. A confirmed profile can be selected as the owner's default. `setDefault` clears any previous default for the same owner in one SQLite transaction.
+Profiles store standing limits. Creating a profile always returns `pending_confirmation`; call the confirm endpoint after reviewing its values. A confirmed profile can be selected as the owner's default. `setDefault` clears any previous default for the same owner in one PostgreSQL transaction protected by an owner-scoped advisory lock.
 
 ```sh
 curl -X POST http://localhost:3000/v1/profiles \

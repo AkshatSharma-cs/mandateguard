@@ -1,53 +1,62 @@
-# MandateGuard architecture and migration boundary
+# MandateGuard architecture and database operations
 
-## Current request path
+## Runtime request path
 
 ```mermaid
 flowchart LR
-  Browser[React web app] -->|HttpOnly session + CSRF header| Express[Express API]
-  Express --> Auth[Session and workspace checks]
+  Browser[React web app] -->|Session + CSRF| Express[Express API]
+  Express --> Auth[Async session and workspace checks]
   Auth --> Scope[Async request identity]
-  Scope --> SQLite[(SQLite local database)]
-  Express --> Policy[Deterministic mandate and checkout policy]
+  Scope --> Pool[PostgreSQL connection pool]
+  Express --> Policy[Deterministic policy]
   Express --> Sources[Channel3 / curated source adapters]
   Express --> LLM[Optional extraction and explanation provider]
-  Policy --> Audit[Hash chained audit events]
+  Policy --> Audit[PostgreSQL hash-chained audit events]
 ```
 
-New accounts get a personal workspace and an `OWNER` membership. Credentials are hashed with Node's scrypt implementation; opaque session and CSRF tokens are random, with only their SHA-256 hashes stored. Authenticated API access uses `mg_session` and a double-submit `mg_csrf` cookie/header. The database helpers read the current user from request context and scope mandate, proposal, evaluation, captured-item, and audit reads. Agent run IDs are scoped to the user who started the run.
+PostgreSQL is the only runtime database. `server/src/db.js` owns the `pg` pool, async repository operations and pooled-client transactions. Runtime migrations are applied before the HTTP listener starts. The health endpoint checks PostgreSQL with `SELECT 1`; SIGTERM and SIGINT close the listener and pool.
 
-AI output continues to feed the deterministic policy engine. An LLM response cannot alter the authenticated owner or directly authorize a purchase. Existing PayPal Sandbox and external checkout handoff behavior is preserved.
+New accounts receive a personal workspace and `OWNER` membership. Passwords use scrypt; opaque session and CSRF tokens are random and only their SHA-256 hashes are persisted. Authenticated requests retain `mg_session`, double-submit `mg_csrf`, and AsyncLocalStorage owner scoping. Mandates, proposals, evaluations, sessions, and profile reads/writes are owner-filtered; ownership is also enforced by PostgreSQL foreign keys and non-null owner columns. Agent run IDs remain process-local and owner-scoped.
 
-## Purchase review sequence
+## Transactions and concurrency
 
-```mermaid
-sequenceDiagram
-  actor Buyer
-  participant UI as Web app
-  participant API as Express API
-  participant Policy as Deterministic policy
-  participant Store as SQLite
-  Buyer->>UI: Submit shopping request / listing
-  UI->>API: Authenticated request + CSRF proof
-  API->>Store: Load only this user's mandate
-  API->>Policy: Evaluate offer against mandate
-  Policy-->>API: PASS / FAIL / REVIEW with reasons
-  API->>Store: Record evaluation and owner-scoped audit event
-  API-->>UI: Reviewable result
-  Buyer->>UI: Explicitly approve sandbox checkout
-  UI->>API: Authenticated approval request
-  API->>Policy: Revalidate proposal and checkout evidence
-  API-->>UI: Sandbox checkout or clearly labeled merchant handoff
+- Registration inserts the user, personal workspace, owner membership, and first session on one checked-out client. Unique email conflicts become the existing `EMAIL_UNAVAILABLE` response.
+- Profile default changes acquire a per-owner transaction advisory lock and update each profile within the same transaction.
+- Audit appends use a transaction advisory lock, reserve an identity value, read the previous hash and insert the next event on one client. Reads verify the global hash chain and filter returned events by owner.
+- Rate-limit windows use one PostgreSQL `INSERT ... ON CONFLICT ... RETURNING` statement.
+- Capture reservation is a conditional update of an `ORDER_CREATED` proposal and updates both its status column and JSON representation atomically. The external PayPal request is performed outside database locks, with the existing stable PayPal idempotency key used for retry handling.
+- Individual mandate, proposal, and evaluation writes use atomic upserts. Owner-conflicting duplicate IDs are rejected. They do not keep locks open across LLM, catalogue or payment network calls.
+
+## Migrations and local setup
+
+The versioned SQL lives in `server/migrations/`. `server/src/migratePostgres.js` obtains a PostgreSQL advisory lock, stores SHA-256 checksums in `schema_migrations`, and executes each unapplied migration in its own transaction. Changed applied migrations stop startup. Down migrations are manual rollback scripts and are never run automatically. Migration `0003_runtime_ownership.sql` fails safely if active mandate/proposal/evaluation rows have no owner; it does not attach historical records to an arbitrary user.
+
+Create an empty PostgreSQL database, configure `.env` from `.env.example`, and run:
+
+```powershell
+npm install
+npm run migrate:pg
+npm run build:web
+npm start
 ```
 
-## Storage and deployment status
+Set `DATABASE_URL`, `PG_POOL_MAX`, `PG_IDLE_TIMEOUT_MS`, and `PG_CONNECTION_TIMEOUT_MS`. Local PostgreSQL may use `PGSSLMODE=disable`; production requires `PGSSLMODE=verify-full`. The production guard refuses to start without `DATABASE_URL`. There is no SQLite fallback. Never commit `.env` or connection credentials.
 
-SQLite remains the live application store. Schema setup in `server/src/db.js` adds user, workspace, membership, session, rate-limit, and ownership columns while retaining existing rows. Historical rows still owned by `local-user` are not assigned to a new account because the application cannot establish who owns them.
+## Legacy SQLite archive
 
-An initial PostgreSQL schema and an advisory-lock migration runner now live in `server/migrations/` and `server/src/migratePostgres.js`. Apply them separately with `npm run migrate:pg` and a `DATABASE_URL`; applied SQL checksums are recorded in `schema_migrations`, and changed applied migrations stop with an error. The `.down.sql` file is a manual destructive rollback and is not run automatically. This migration runner is not wired into application startup.
+SQLite remains only in the development-only `better-sqlite3` dependency used by `npm run export:legacy-sqlite -- <source.db> <backup.db> <export.json>`. Export creates a separate SQLite backup and checksummed snapshot; it opens the source read-only and never overwrites it. `npm run import:legacy-archive -- <export.json>` stores records only in the isolated `legacy_archive` table, inside PostgreSQL transactions, with `owner_status='unmapped'`. These records are not active application records and are not readable through customer APIs. Import is explicit and never runs during application startup. Review importer checks and summaries before relying on archive transfer.
 
-For legacy preservation, `npm run export:legacy-sqlite -- <source.db> <backup.db> <export.json>` first creates a SQLite backup and exports a checksummed record snapshot without modifying the source. `DATABASE_URL=... npm run import:legacy-archive -- <export.json>` stores those records in PostgreSQL's isolated `legacy_archive`, with `owner_status='unmapped'`, verifies per-record checksums and table counts, and can be rerun safely. This archive import is not a migration of active application records and does not grant users access.
+## Validation status and known limits
 
-The requested Neon PostgreSQL deployment still needs a deliberate application database-layer migration. Current data access is synchronous `better-sqlite3`; replacing it requires an async repository boundary across auth, routes, profiles, audit and agent code, transaction changes in payment capture, runtime pool/health/shutdown wiring, and integration tests against PostgreSQL. No PostgreSQL test server or `DATABASE_URL` is configured here. As a result, this build must stay local and must not be described as production deployable. `DATABASE_URL` and `PGSSLMODE` in `.env.example` are currently consumed only by the migration and archive tools.
+The migration must be exercised against PostgreSQL before being considered complete. This workspace did not have `psql`, `pg_isready`, Docker, or a configured test database at initial inspection. The pre-change suite passed against SQLite, which is not evidence of PostgreSQL behavior. Tests that instantiated SQLite must be replaced with PostgreSQL integration tests; report those as unverified until they run against a real PostgreSQL service. No cloud database or deployment is created by this project.
 
-Product discovery is limited to configured Channel3 and the existing curated/demo catalogue. Demo listings are only included when explicitly enabled. Checkout is PayPal Sandbox or a user-controlled merchant handoff; MandateGuard does not claim that an external order was completed.
+Product discovery uses configured Channel3 and the curated/demo catalogue. Demo listings require explicit enablement. Checkout remains PayPal Sandbox or a user-controlled merchant handoff; MandateGuard does not claim an external purchase completed.
+
+## Purchase authorization integrity (Milestone 3)
+
+- **Mandate versioning:** `updateMandateVersioned` (`server/src/db.js`) locks the mandate row, enforces optimistic concurrency via `expected_version`, increments `version` whenever a purchase-relevant field changes (`status`, limits, currency, merchants, domains, bundles, add-ons, first-party, category/query, expiry), and invalidates any `ACTIVE` approval state bound to an older version.
+- **Immutable approval snapshots:** `purchase_approvals` stores a deterministically canonicalized purchase snapshot, its SHA-256 digest, and an HMAC-SHA256 signature keyed by `APPROVAL_HMAC_KEY_ID` (`server/src/approvals/snapshot.js`). A PostgreSQL `BEFORE UPDATE` trigger enforces snapshot immutability. Mutable lifecycle state (`ACTIVE`, `CONSUMING`, `CONSUMED`, `REVOKED`, `EXPIRED`, `INVALIDATED`) lives in `approval_states`.
+- **Secret configuration and rotation:** Production startup requires `APPROVAL_HMAC_SECRET` (at least 32 characters). Never hardcode or expose the secret to clients. To rotate keys, deploy a new `APPROVAL_HMAC_KEY_ID` and `APPROVAL_HMAC_SECRET` while moving the previous `{ "<oldKeyId>": "<oldSecret>" }` mapping into `APPROVAL_HMAC_PREVIOUS_SECRETS` so existing unexpired approvals remain verifiable until they expire or are consumed. Missing/invalid signing configuration fails closed.
+- **Single-use consumption & idempotent checkout:** `POST /api/proposals/:id/checkout` requires a valid `approval_id`, revalidates ownership, expiration, digest/HMAC, mandate activity and version, proposal version/merchant/product/price/currency/quantity, and deterministic policy decision, then atomically reserves `approval_states` (`ACTIVE` -> `CONSUMING`) and inserts into `checkout_idempotency` inside one transaction. External PayPal API calls run outside database locks. A partial unique index ensures at most one active or completed checkout per approval even across distinct idempotency keys.
+- **Ambiguous failures:** Timeouts/5xx/network errors retain `CONSUMING` / `STARTED` state so retries reconcile instead of duplicating orders.
+- **Per-chain tamper-evident audit trails:** New events use `chain_version = 2` with per-user partitions (`chain_id = 'user:<uuid>'`) and `system` (`chain_seq` starting at 1 per chain), serialized under a per-chain advisory lock. Legacy records (`chain_version = 1`) remain preserved and are verified independently. A database trigger blocks `UPDATE` and `DELETE` on `audit_events`. This makes tampering, deletions, gaps, and reordering detectable (**tamper-evident**, not tamper-proof against unrestricted database and signing-key access).

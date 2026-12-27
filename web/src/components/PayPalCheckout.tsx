@@ -1,105 +1,74 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Skeleton } from './ui';
 import { api } from '../api/client';
+import { money } from '../pages/MandateFields';
+import { Button } from './ui';
 
-type PayPalApproveData = { orderID: string };
-type PayPalButtonsInstance = { render(target: HTMLElement): Promise<void>; close(): Promise<void> | void };
-type PayPalNamespace = { Buttons(options: {
-  style: { layout: 'vertical'; shape: 'pill'; label: 'buynow' };
-  createOrder(): Promise<string>;
-  onApprove(data: PayPalApproveData): Promise<void>;
-  onCancel?(): void;
-  onError?(error: unknown): void;
-}): PayPalButtonsInstance };
-
-declare global { interface Window { paypal?: PayPalNamespace } }
-
-const sdkLoads = new Map<string, Promise<void>>();
-const isMock = import.meta.env.VITE_USE_MOCK === 'true';
-
-function loadPayPalSdk(url: string): Promise<void> {
-  const prior = sdkLoads.get(url);
-  if (prior) return prior;
-  const load = new Promise<void>((resolve, reject) => {
-    if (window.paypal) { resolve(); return; }
-    const existing = document.querySelector<HTMLScriptElement>(`script[src="${CSS.escape(url)}"]`);
-    const script = existing ?? document.createElement('script');
-    const onLoad = () => window.paypal ? resolve() : reject(new Error('The PayPal Sandbox SDK did not load.'));
-    const onError = () => { script.remove(); reject(new Error('The PayPal Sandbox SDK could not be loaded.')); };
-    script.addEventListener('load', onLoad, { once: true });
-    script.addEventListener('error', onError, { once: true });
-    if (!existing) { script.src = url; script.async = true; document.head.appendChild(script); }
-    if (existing && window.paypal) resolve();
-  });
-  sdkLoads.set(url, load);
-  void load.catch(() => { sdkLoads.delete(url); });
-  return load;
-}
-
-type Props = {
-  proposalId: string;
-  disabled?: boolean;
-  busy?: boolean;
-  onCreateOrder: () => Promise<string | null>;
-  onCapture: (orderId: string) => Promise<void>;
+const messages: Record<string, string> = {
+  READY: 'Approve this proposal before continuing to PayPal.',
+  ORDER_PENDING: 'Order confirmation is pending. Check the existing payment before trying again.',
+  AWAITING_BUYER: 'Waiting for buyer approval at PayPal.',
+  APPROVED: 'Buyer approval received. Confirm the amount to finish this Sandbox payment.',
+  PENDING: 'Payment confirmation is pending. Check again for the latest result.',
+  COMPLETED: 'Sandbox payment completed.',
+  FAILED: 'Sandbox payment failed. Review the details in Activity.',
+  REFUNDED: 'Sandbox payment refunded.',
+  PARTIALLY_REFUNDED: 'Sandbox payment partially refunded.',
+  REVERSED: 'Sandbox payment reversed.',
 };
 
-export default function PayPalCheckout({ proposalId, disabled = false, busy = false, onCreateOrder, onCapture }: Props) {
-  const target = useRef<HTMLDivElement>(null);
-  const createOrderRef = useRef(onCreateOrder);
-  const captureRef = useRef(onCapture);
-  createOrderRef.current = onCreateOrder;
-  captureRef.current = onCapture;
-  const [ready, setReady] = useState(isMock);
-  const [loadError, setLoadError] = useState('');
-  const [attempt, setAttempt] = useState(0);
+type Payment = Awaited<ReturnType<typeof api.paymentStatus>>;
 
+export default function PayPalCheckout({ id, approval, cancelled = false }: {
+  id: string; approval?: string; cancelled?: boolean;
+}) {
+  const [payment, set] = useState<Payment>();
+  const [error, fail] = useState('');
+  const [busy, wait] = useState(false);
+  const lock = useRef(false);
   useEffect(() => {
-    if (isMock || disabled || !proposalId) return;
     let active = true;
-    let buttons: PayPalButtonsInstance | undefined;
-    let rendered = false;
-    setReady(false);
-    setLoadError('');
-    void api.getPublicConfig().then(config => {
-      if (!config.paypal_client_id) throw new Error('PayPal Sandbox is not configured.');
-      const url = `https://www.paypal.com/sdk/js?client-id=${encodeURIComponent(config.paypal_client_id)}&currency=${encodeURIComponent(config.currency || 'USD')}&intent=capture`;
-      return loadPayPalSdk(url);
-    }).then(async () => {
-      if (!active || !target.current || !window.paypal) return;
-      buttons = window.paypal.Buttons({
-        style: { layout: 'vertical', shape: 'pill', label: 'buynow' },
-        createOrder: async () => {
-          const orderId = await createOrderRef.current();
-          if (!orderId) throw new Error('The PayPal order could not be created.');
-          return orderId;
-        },
-        onApprove: async data => { await captureRef.current(data.orderID); },
-        onCancel: () => undefined,
-        onError: error => setLoadError(error instanceof Error ? error.message : 'PayPal could not complete this order.'),
-      });
-      await buttons.render(target.current);
-      rendered = true;
-      if (active) setReady(true);
-    }).catch(error => {
-      if (active) setLoadError(error instanceof Error ? error.message : 'PayPal Sandbox is unavailable.');
-    });
-    return () => {
-      active = false;
-      if (rendered) void buttons?.close();
-      if (target.current) target.current.replaceChildren();
-    };
-  }, [proposalId, disabled, attempt]);
+    api.paymentStatus(id).then(p => { if (active) set(p); })
+      .catch(() => { if (active) fail('Unable to check this payment.'); });
+    return () => { active = false; };
+  }, [id]);
 
-  async function simulateApproval() {
-    const orderId = await onCreateOrder();
-    if (orderId) await onCapture(orderId);
+  async function act(action: 'check' | 'start' | 'capture') {
+    if (lock.current) return;
+    lock.current = true;
+    wait(true); fail('');
+    try {
+      if (action === 'start' && approval) await api.createCheckout(id, { approval_id: approval });
+      if (action === 'capture' && payment?.paypal_order_id) {
+        const result = await api.capture(id, payment.paypal_order_id);
+        if (!['CAPTURED', 'CAPTURE_PENDING','PENDING'].includes(result.status))
+          fail('Payment could not be confirmed. Review the payment status and approval.');
+      }
+      set(await api.paymentStatus(id));
+    } catch {
+      fail('Unable to confirm this payment. Check its status before continuing.');
+    } finally { lock.current = false; wait(false); }
   }
 
-  if (isMock) return <Button className="simulate-approval" variant="secondary" size="lg" disabled={disabled || busy} onClick={() => void simulateApproval()}>{busy ? 'Processing…' : 'Simulate PayPal approval'}</Button>;
-  return <>
-    {!ready && !loadError && <div className="paypal-skeleton"><Skeleton width="100%" height={48} label="Loading PayPal Sandbox buttons" />Loading PayPal Sandbox buttons…</div>}
-    <div ref={target} />
-    {loadError && <div className="console-error" role="alert"><span>{loadError}</span><Button variant="outline" size="sm" onClick={() => setAttempt(value => value + 1)}>Retry</Button></div>}
-  </>;
+  const state = payment?.status;
+  if (state === 'UNAVAILABLE') return <Button disabled>Payment unavailable</Button>;
+  let link: URL | undefined;
+  try { if (payment?.approve_url) link = new URL(payment.approve_url); } catch { /* unavailable */ }
+  return <div className="sandbox-payment">
+    <h3>PayPal Sandbox</h3>
+    <p>No real money is transferred. Nothing will be shipped. Transaction and audit records are retained.</p>
+    {cancelled && <p>Buyer approval cancelled. You can check the existing order below.</p>}
+    {payment && payment.total != null && <p>{payment.sku} · {payment.variant} · <strong>{money(payment.total)} USD</strong></p>}
+    {error && <p role="alert">{error}</p>}
+    <p role="status">{busy || (!state && !error) ? 'Checking payment…' :
+      state && !(state === 'READY' && approval) ? messages[state] ?? 'Payment unavailable' : ''}</p>
+    {!error && state === 'READY' && approval &&
+      <Button disabled={busy} onClick={() => act('start')}>Create Sandbox order</Button>}
+    {!error && state === 'AWAITING_BUYER' && link?.origin === 'https://www.sandbox.paypal.com' &&
+      link.pathname === '/checkoutnow' && link.searchParams.get('token') === payment?.paypal_order_id &&
+      <a href={link.href} referrerPolicy="no-referrer">Approve at PayPal Sandbox</a>}
+    {!error && state === 'APPROVED' &&
+      <Button disabled={busy} onClick={() => act('capture')}>Confirm Sandbox payment</Button>}
+    {(error || (state && state !== 'READY')) &&
+      <Button variant="outline" disabled={busy} onClick={() => act('check')}>Check payment status</Button>}
+  </div>;
 }

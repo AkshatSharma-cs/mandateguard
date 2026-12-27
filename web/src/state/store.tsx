@@ -1,7 +1,7 @@
 // web/src/state/store.tsx
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, type ReactNode } from 'react';
 import { api, ApiError } from '../api/client';
-import type { AuditEvent, CaptureResult, Catalogue, Mandate, Proposal, RunResult } from '../types';
+import type { AuditEvent, CaptureResult, Catalogue, Mandate, Proposal, PurchaseApproval, RunResult } from '../types';
 
 type ActionError = { code: string; message: string; status: number };
 type State = {
@@ -10,6 +10,8 @@ type State = {
   catalogue: Catalogue | null;
   runs: { naive: RunResult | null; protected: RunResult | null };
   proposal: Proposal | null;
+  approval: PurchaseApproval | null;
+  checkoutIdempotencyKey: string | null;
   drawerOpen: boolean;
   auditEvents: AuditEvent[];
   chainOk: boolean | null;
@@ -25,11 +27,13 @@ type Action =
   | { type: 'catalogue'; value: Catalogue }
   | { type: 'runs'; value: State['runs'] }
   | { type: 'proposal'; value: Proposal | null }
+  | { type: 'approval'; value: PurchaseApproval | null }
+  | { type: 'checkoutKey'; value: string | null }
   | { type: 'drawer'; value: boolean }
   | { type: 'audit'; value: { events: AuditEvent[]; chainOk: boolean } }
   | { type: 'capture'; value: CaptureResult | null };
 
-const initialState: State = { mandate: null, exceeded: [], catalogue: null, runs: { naive: null, protected: null }, proposal: null, drawerOpen: false, auditEvents: [], chainOk: null, captureResult: null, loading: {}, errors: {} };
+const initialState: State = { mandate: null, exceeded: [], catalogue: null, runs: { naive: null, protected: null }, proposal: null, approval: null, checkoutIdempotencyKey: null, drawerOpen: false, auditEvents: [], chainOk: null, captureResult: null, loading: {}, errors: {} };
 function reducer(state: State, action: Action): State {
   if (action.type === 'loading') return { ...state, loading: { ...state.loading, [action.name]: action.value } };
   if (action.type === 'error') return { ...state, errors: { ...state.errors, [action.name]: action.value } };
@@ -38,6 +42,8 @@ function reducer(state: State, action: Action): State {
   if (action.type === 'catalogue') return { ...state, catalogue: action.value };
   if (action.type === 'runs') return { ...state, runs: action.value };
   if (action.type === 'proposal') return { ...state, proposal: action.value };
+  if (action.type === 'approval') return { ...state, approval: action.value };
+  if (action.type === 'checkoutKey') return { ...state, checkoutIdempotencyKey: action.value };
   if (action.type === 'drawer') return { ...state, drawerOpen: action.value };
   if (action.type === 'audit') return { ...state, auditEvents: action.value.events, chainOk: action.value.chainOk };
   if (action.type === 'capture') return { ...state, captureResult: action.value };
@@ -54,6 +60,8 @@ type Store = State & {
   runBoth: () => Promise<void>;
   openCheckout: () => void;
   closeCheckout: () => void;
+  approvePurchase: () => Promise<PurchaseApproval | null>;
+  revokeApproval: () => Promise<void>;
   createCheckout: () => Promise<string | null>;
   capture: (orderId: string) => Promise<void>;
   useAlternative: (evaluationId: string) => Promise<void>;
@@ -91,6 +99,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!profile) throw new ApiError('NO_PREFERENCES', 'Set and confirm preferences before running the agent.', 409);
       dispatch({ type: 'mandate', value: profile }); dispatch({ type: 'exceeded', value: [] }); dispatch({ type: 'capture', value: null });
       dispatch({ type: 'runs', value: { naive: null, protected: null } }); dispatch({ type: 'proposal', value: null });
+      dispatch({ type: 'approval', value: null }); dispatch({ type: 'checkoutKey', value: null });
       await refreshAudit(profile.mandate_id);
       return;
     }
@@ -98,6 +107,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     dispatch({ type: 'mandate', value: result.mandate }); dispatch({ type: 'exceeded', value: result.exceeded }); dispatch({ type: 'capture', value: null });
     dispatch({ type: 'runs', value: { naive: null, protected: null } });
     dispatch({ type: 'proposal', value: null });
+    dispatch({ type: 'approval', value: null }); dispatch({ type: 'checkoutKey', value: null });
     await refreshAudit(result.mandate.mandate_id);
   });
   const createTask = parseMandate;
@@ -116,7 +126,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } catch (error) { setError('revoke', error); return false; }
     finally { setLoading('revoke', false); }
   };
-  const discardMandate = () => { dispatch({ type: 'mandate', value: null }); dispatch({ type: 'exceeded', value: [] }); dispatch({ type: 'runs', value: { naive: null, protected: null } }); dispatch({ type: 'proposal', value: null }); };
+  const discardMandate = () => { dispatch({ type: 'mandate', value: null }); dispatch({ type: 'exceeded', value: [] }); dispatch({ type: 'runs', value: { naive: null, protected: null } }); dispatch({ type: 'proposal', value: null }); dispatch({ type: 'approval', value: null }); dispatch({ type: 'checkoutKey', value: null }); };
   const runBoth = () => act('run', async () => {
     if (!state.mandate) return;
     const mandateId = state.mandate.mandate_id;
@@ -153,18 +163,55 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     });
     dispatch({ type: 'runs', value: { naive, protected: protectedRun } });
-    dispatch({ type: 'proposal', value: protectedRun.proposal }); dispatch({ type: 'capture', value: null });
+    dispatch({ type: 'proposal', value: protectedRun.proposal }); dispatch({ type: 'approval', value: null }); dispatch({ type: 'checkoutKey', value: null }); dispatch({ type: 'capture', value: null });
     await refreshAudit(mandateId);
   });
-  const openCheckout = () => { dispatch({ type: 'drawer', value: true }); dispatch({ type: 'capture', value: null }); };
+  const openCheckout = () => {
+    dispatch({ type: 'drawer', value: true });
+    dispatch({ type: 'capture', value: null });
+    if (state.proposal?.source === 'protected') {
+      void api.listApprovals(state.proposal.proposal_id).then(({ approvals }) => {
+        dispatch({ type: 'approval', value: approvals[0] ?? null });
+      }).catch(() => undefined);
+    }
+  };
   const closeCheckout = () => dispatch({ type: 'drawer', value: false });
+  const approvePurchase = async () => {
+    let created: PurchaseApproval | null = null;
+    await act('approval', async () => {
+      if (!state.proposal || state.proposal.source !== 'protected') return;
+      try {
+        const { approval } = await api.createApproval(state.proposal.proposal_id);
+        created = approval;
+        dispatch({ type: 'approval', value: approval });
+        dispatch({ type: 'checkoutKey', value: crypto.randomUUID() });
+      } finally { await refreshAudit(state.proposal.mandate_id, state.proposal.proposal_id); }
+    });
+    return created;
+  };
+  const revokeApproval = () => act('approval', async () => {
+    if (!state.approval || !state.proposal) return;
+    try {
+      const { approval } = await api.revokeApproval(state.approval.approval_id);
+      dispatch({ type: 'approval', value: approval });
+      dispatch({ type: 'checkoutKey', value: null });
+    } finally { await refreshAudit(state.proposal.mandate_id, state.proposal.proposal_id); }
+  });
   const createCheckout = async () => {
     let orderId: string | null = null;
     await act('checkout', async () => {
       if (!state.proposal || state.proposal.source !== 'protected') return;
+      let activeApproval = state.approval;
+      if (!activeApproval || activeApproval.proposal_id !== state.proposal.proposal_id || activeApproval.status !== 'ACTIVE') {
+        throw new ApiError('APPROVAL_REQUIRED', 'Approve the purchase snapshot before starting checkout.', 409);
+      }
+      const key = state.checkoutIdempotencyKey ?? crypto.randomUUID();
+      if (!state.checkoutIdempotencyKey) dispatch({ type: 'checkoutKey', value: key });
       try {
-        const result = await api.createCheckout(state.proposal.proposal_id); orderId = result.paypal_order_id;
+        const result = await api.createCheckout(state.proposal.proposal_id, { approval_id: activeApproval.approval_id, idempotency_key: key });
+        orderId = result.paypal_order_id;
         dispatch({ type: 'proposal', value: { ...state.proposal, paypal_order_id: orderId } });
+        dispatch({ type: 'approval', value: { ...activeApproval, status: 'CONSUMED', consumed_at: new Date().toISOString() } });
       } finally { await refreshAudit(state.proposal.mandate_id, state.proposal.proposal_id); }
     });
     return orderId;
@@ -178,7 +225,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   });
   const useAlternative = (evaluationId: string) => act('alternative', async () => {
     const result = await api.useAlternative(evaluationId);
-    dispatch({ type: 'proposal', value: result.proposal }); dispatch({ type: 'capture', value: null }); dispatch({ type: 'drawer', value: true });
+    dispatch({ type: 'proposal', value: result.proposal }); dispatch({ type: 'approval', value: null }); dispatch({ type: 'checkoutKey', value: null }); dispatch({ type: 'capture', value: null }); dispatch({ type: 'drawer', value: true });
     await refreshAudit(result.proposal.mandate_id, result.proposal.proposal_id);
   });
   const clearError = (name: string) => setError(name, null);
@@ -187,7 +234,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void loadCatalogue();
     void refreshAudit().catch(() => undefined);
   }, []);
-  const value = useMemo<Store>(() => ({ ...state, loadCatalogue, parseMandate, createTask, confirmMandate, revokeMandate, discardMandate, runBoth, openCheckout, closeCheckout, createCheckout, capture, useAlternative, refreshAudit: () => refreshAudit(state.mandate?.mandate_id), clearError }), [state, refreshAudit]);
+  const value = useMemo<Store>(() => ({ ...state, loadCatalogue, parseMandate, createTask, confirmMandate, revokeMandate, discardMandate, runBoth, openCheckout, closeCheckout, approvePurchase, revokeApproval, createCheckout, capture, useAlternative, refreshAudit: () => refreshAudit(state.mandate?.mandate_id), clearError }), [state, refreshAudit]);
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }
 

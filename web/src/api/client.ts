@@ -1,5 +1,5 @@
 // web/src/api/client.ts
-import type { AuditResult, CaptureResult, Catalogue, EvaluateResult, Mandate, Profile, ProfileLimits, ProductObservation, PublicConfig, RunResult, TestResults } from '../types';
+import type { DiscoveryRequest, DiscoveryResponse, AuditResult, CaptureResult, Catalogue, EvaluateResult, Mandate, Profile, ProfileLimits, ProductObservation, PublicConfig, PurchaseApproval, RunResult, TestResults } from '../types';
 import { ApiError } from './error';
 import { mock } from './mock';
 import snapshotData from './results.snapshot.json';
@@ -117,6 +117,17 @@ async function runLiveAgent(mandateId: string, onEvent?: (event: AgentStreamEven
 }
 
 export const api = {
+  getTask(id: string) {
+    return request<Mandate>('/api/mandates/' + encodeURIComponent(id));
+  },
+  activeMandates() {
+    return request<{ mandates: Mandate[] }>('/api/mandates/active');
+  },
+  editTask(task: Mandate, fields: Partial<Mandate>) {
+    return request<{ mandate: Mandate }>('/api/v1/mandates/' + encodeURIComponent(task.mandate_id), {
+      method: 'PATCH', body: JSON.stringify({ ...fields, expected_version: task.version }),
+    });
+  },
   getProfiles() {
     return useMock ? mock.getProfiles() : request<{ profiles: Profile[] }>('/api/v1/profiles');
   },
@@ -177,14 +188,35 @@ export const api = {
         naive_reasoning: snapshot.naive?.reasoning ?? null, naive_fallback: snapshot.naive?.fallback ?? false, naive_violations: snapshot.naive?.violations ?? [], would_have_been: snapshot.naive?.would_have_been },
     };
   },
-  createCheckout(proposalId: string) {
-    return useMock ? mock.createCheckout(proposalId) : request<{ paypal_order_id: string }>(`${API_BASE}/proposals/${encodeURIComponent(proposalId)}/checkout`, { method: 'POST', body: '{}' });
+  createApproval(proposalId: string) {
+    return useMock ? mock.createApproval(proposalId) : request<{ approval: PurchaseApproval }>(`${API_BASE}/proposals/${encodeURIComponent(proposalId)}/approvals`, { method: 'POST', body: '{}' });
+  },
+  listApprovals(proposalId: string) {
+    return useMock ? mock.listApprovals(proposalId) : request<{ approvals: PurchaseApproval[] }>(`${API_BASE}/proposals/${encodeURIComponent(proposalId)}/approvals`);
+  },
+  getApproval(id: string) {
+    return request<{ approval: PurchaseApproval }>(API_BASE + '/approvals/' + encodeURIComponent(id));
+  },
+  revokeApproval(approvalId: string) {
+    return useMock ? mock.revokeApproval(approvalId) : request<{ approval: PurchaseApproval }>(`${API_BASE}/approvals/${encodeURIComponent(approvalId)}/revoke`, { method: 'POST', body: '{}' });
+  },
+  async paymentStatus(id: string) {
+    type Status = { status: string; total?: number; variant?: string; sku?: string; paypal_order_id?: string; approve_url?: string };
+    if (useMock) return { status: 'UNAVAILABLE' } as Status;
+    return request<Status>(API_BASE + '/proposals/' + encodeURIComponent(id) + '/payment-status', { method: 'POST', body: '{}' });
+  },
+  createCheckout(proposalId: string, options?: { approval_id?: string; idempotency_key?: string }) {
+    if (useMock) return Promise.reject(new Error('Payment unavailable'));
+    const body = options ? { ...(options.approval_id ? { approval_id: options.approval_id } : {}), ...(options.idempotency_key ? { idempotency_key: options.idempotency_key } : {}) } : {};
+    const headers: Record<string, string> = options?.idempotency_key ? { 'Idempotency-Key': options.idempotency_key } : {};
+    return request<{ paypal_order_id: string; approval_id?: string; idempotency_key?: string; idempotent_replay?: boolean }>(`${API_BASE}/proposals/${encodeURIComponent(proposalId)}/checkout`, { method: 'POST', headers, body: JSON.stringify(body) });
   },
   getReceipt(proposalId: string) {
-    return useMock ? mock.getReceipt(proposalId) : request<import('../types').Receipt>(`${API_BASE}/proposals/${encodeURIComponent(proposalId)}/receipt`);
+    if (useMock) return Promise.reject(new Error('Payment unavailable'));
+    return request<import('../types').Receipt>(`${API_BASE}/proposals/${encodeURIComponent(proposalId)}/receipt`);
   },
   async capture(proposalId: string, orderId: string): Promise<CaptureResult> {
-    if (useMock) return mock.capture(proposalId, orderId);
+    if (useMock) throw new Error('Payment unavailable');
     try {
       return normalizeCaptureResult(await request<CaptureResult>(`${API_BASE}/proposals/${encodeURIComponent(proposalId)}/capture`, { method: 'POST', body: JSON.stringify({ order_id: orderId }) }));
     } catch (error) {
@@ -240,3 +272,13 @@ export const getAudit = api.getAudit;
 export const getPublicConfig = api.getPublicConfig;
 export const getTestResults = api.getTestResults;
 export { ApiError };
+
+export function discoverDemoProducts(input: DiscoveryRequest, signal: AbortSignal) {
+  return request<DiscoveryResponse>('/api/demo/search', { method: 'POST', body: JSON.stringify(input), signal });
+}
+
+export function discoverProducts(input: DiscoveryRequest, signal: AbortSignal) {
+  return request<DiscoveryResponse>(API_BASE + '/discovery/search', {
+    method: 'POST', body: JSON.stringify(input), signal,
+  });
+}

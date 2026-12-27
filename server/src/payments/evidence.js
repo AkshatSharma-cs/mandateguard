@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { purchaseEvidenceFor } from '../policy/engine.js';
 
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -12,6 +13,9 @@ export function fingerprint(products) {
 
 export function trustedMarketplaceProduct(product) {
   return {
+    ...purchaseEvidenceFor([product])[product.product_id],
+    ...Object.fromEntries(['variant_id', 'listing_id', 'provider', 'provider_namespace', 'title', 'merchant_name']
+      .filter(key => product[key] !== undefined).map(key => [key, structuredClone(product[key])])),
     product_id: product.product_id,
     merchant_id: product.merchant_id,
     price_cents: product.price_cents,
@@ -40,7 +44,7 @@ export function paymentEvidenceFor(product, catalogueProduct = product) {
       marketplace_snapshot: { source, product: snapshot },
     },
     proposal: {
-      sandbox_demo_payment: true,
+      sandbox_demo_payment: true, checkout_eligible: false, handoff_only: true,
       sandbox_listing: {
         source, title: String(product.title), url: url.toString(),
         domain: String(product.domain), merchant_name: String(product.merchant_name ?? product.merchant_id),
@@ -52,6 +56,9 @@ export function paymentEvidenceFor(product, catalogueProduct = product) {
 export function validateMarketplaceSnapshot(proposal) {
   if (proposal?.sandbox_demo_payment !== true || !['channel3', 'page'].includes(proposal?.evidence?.marketplace_snapshot?.source)) return null;
   const product = proposal.evidence.marketplace_snapshot.product;
+  if (product?.source !== proposal.evidence.marketplace_snapshot.source
+    || product?.url !== proposal.sandbox_listing?.url || product?.domain !== proposal.sandbox_listing?.domain
+    || product?.source !== proposal.sandbox_listing?.source) return null;
   if (!product || typeof product !== 'object'
     || typeof product.product_id !== 'string' || typeof product.merchant_id !== 'string'
     || !Number.isSafeInteger(product.price_cents) || product.price_cents <= 0

@@ -3,9 +3,10 @@ import { createRoot } from 'react-dom/client';
 import outfitRegular from '@fontsource/outfit/files/outfit-latin-400-normal.woff2?url';
 import outfitMedium from '@fontsource/outfit/files/outfit-latin-500-normal.woff2?url';
 import App from './App';
-import { StoreProvider } from './state/store';
+
 import './index.css';
 import './lib/motion.css';
+import './pages/workspace.css';
 
 for (const href of [outfitRegular, outfitMedium]) {
   const preload = document.createElement('link');
@@ -17,4 +18,4 @@ for (const href of [outfitRegular, outfitMedium]) {
   document.head.appendChild(preload);
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><StoreProvider><App /></StoreProvider></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);

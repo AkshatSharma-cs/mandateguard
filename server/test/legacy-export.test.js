@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+test('legacy SQLite export backs up without modifying the source and preserves row relationships', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'mandateguard-legacy-export-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const sourcePath = path.join(directory, 'source.db');
+  const backupPath = path.join(directory, 'backup.db');
+  const exportPath = path.join(directory, 'export.json');
+  const source = new Database(sourcePath);
+  source.exec('CREATE TABLE mandates(mandate_id TEXT PRIMARY KEY, status TEXT); CREATE TABLE proposals(proposal_id TEXT PRIMARY KEY, mandate_id TEXT, status TEXT);');
+  source.prepare('INSERT INTO mandates VALUES (?, ?)').run('m-1', 'active');
+  source.prepare('INSERT INTO proposals VALUES (?, ?, ?)').run('p-1', 'm-1', 'CAPTURED');
+  source.close();
+  const original = createHash('sha256').update(await readFile(sourcePath)).digest('hex');
+  const result = spawnSync(process.execPath, ['scripts/export-legacy-sqlite.js', sourcePath, backupPath, exportPath], { cwd: process.cwd(), encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(createHash('sha256').update(await readFile(sourcePath)).digest('hex'), original);
+  assert.ok((await stat(backupPath)).size > 0);
+  const archive = JSON.parse(await readFile(exportPath, 'utf8'));
+  assert.deepEqual(archive.counts, { mandates: 1, proposals: 1 });
+  assert.equal(archive.records.find((row) => row.source_table === 'proposals').payload.mandate_id, 'm-1');
+  assert.equal(archive.records.find((row) => row.source_table === 'proposals').owner_status, 'unmapped');
+});

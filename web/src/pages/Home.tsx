@@ -36,6 +36,7 @@ const reasonCopy: Record<string, string> = {
 };
 
 export function Home() {
+  useEffect(() => { document.getElementById('how')?.scrollIntoView(); }, []);
   const [scenarioIndex, setScenarioIndex] = useState(0);
   const motionPrefs = useReducedMotionVariants();
   const heroParent = motionPrefs.prefersReducedMotion ? reducedHeroParentVariants : heroParentVariants;

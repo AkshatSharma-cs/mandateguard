@@ -1,7 +1,7 @@
-import type { AuditEvent, AuditResult, Candidate, CaptureResult, Decision, EvaluateResult, Mandate, Product, ProductObservation, Profile, ProfileLimits, Proposal, RunResult, TestResults } from '../types';
+import type { AuditEvent, AuditResult, Candidate, Decision, EvaluateResult, Mandate, Product, ProductObservation, Profile, ProfileLimits, Proposal, PurchaseApproval, RunResult, TestResults } from '../types';
 import { ApiError } from './error';
 import snapshotData from './results.snapshot.json';
-import { evidenceQuotes, expectedDecisions, merchants, products, verificationLabels } from './fixtures';
+import { evidenceQuotes, expectedDecisions, merchants, products } from './fixtures';
 
 const delay = () => new Promise<void>(resolve => window.setTimeout(resolve, 550));
 let currentMandate: Mandate | null = null;
@@ -16,9 +16,7 @@ let auditWrite = Promise.resolve();
 const auditEvents: AuditEvent[] = [];
 const proposalById = new Map<string, Proposal>();
 const observationByEvaluationId = new Map<string, ProductObservation>();
-const orderByProposal = new Map<string, string>();
-const capturedProposalIds = new Set<string>();
-let captureNumber = 1;
+const approvalById = new Map<string, PurchaseApproval>();
 let mandateNumber = 1;
 let proposalNumber = 1;
 let runNumber = 1;
@@ -374,41 +372,57 @@ export const mock = {
       ...(mode === 'protected' ? { allowed_alternative_ids: candidates.filter(candidate => candidate.decision === 'ALLOW' && candidate.evaluation_id).map(candidate => candidate.evaluation_id!) } : {}),
     };
   },
-  async createCheckout(proposalId: string) {
+  async createApproval(proposalId: string): Promise<{ approval: PurchaseApproval }> {
     await delay();
     const proposal = proposalById.get(proposalId);
-    if (!proposal || proposal.source === 'naive' || proposal.status !== 'ALLOWED') throw new ApiError('PROPOSAL_NOT_CHECKOUTABLE', 'This proposal cannot be checked out.', 409);
-    const orderId = `MOCK-ORDER-${String(orderByProposal.size + 1).padStart(3, '0')}`;
-    orderByProposal.set(proposalId, orderId);
-    await appendAudit({ ts: new Date().toISOString(), actor: 'system', event_type: 'ORDER_CREATED', mandate_id: proposal.mandate_id, proposal_id: proposalId, payload: { paypal_order_id: orderId } });
-    return { paypal_order_id: orderId };
+    if (!proposal || proposal.source !== 'protected' || proposal.status !== 'ALLOWED') throw new ApiError('PROPOSAL_NOT_APPROVABLE', 'Only an allowed protected proposal can be approved.', 409);
+    const now = new Date();
+    const expires = new Date(now.getTime() + 15 * 60_000);
+    const id = crypto.randomUUID();
+    const snapshot = {
+      approval_id: id,
+      mandate_id: proposal.mandate_id,
+      mandate_version: proposal.mandate_version,
+      proposal_id: proposal.proposal_id,
+      proposal_version: 1,
+      product: { sku: proposal.items[0]?.sku, title: proposal.items[0]?.name, merchant_id: proposal.merchant_id },
+      quantity: proposal.items.reduce((sum, item) => sum + item.quantity, 0),
+      unit_price_cents: proposal.items[0]?.unit_price_cents,
+      currency: proposal.currency,
+      subtotal_cents: proposal.total_cents,
+      total_cents: proposal.total_cents,
+      approved_at: now.toISOString(),
+      expires_at: expires.toISOString(),
+    };
+    const approval: PurchaseApproval = {
+      approval_id: id,
+      proposal_id: proposal.proposal_id,
+      proposal_version: 1,
+      mandate_id: proposal.mandate_id,
+      mandate_version: proposal.mandate_version,
+      evaluation_id: null,
+      status: 'ACTIVE',
+      snapshot,
+      snapshot_sha256: await digest(stable(snapshot)),
+      approved_at: now.toISOString(),
+      expires_at: expires.toISOString(),
+      consumed_at: null,
+      revoked_at: null,
+      revocation_reason: null,
+    };
+    approvalById.set(id, approval);
+    await appendAudit({ ts: now.toISOString(), actor: 'user', event_type: 'APPROVAL_SNAPSHOT_CREATED', mandate_id: proposal.mandate_id, proposal_id: proposalId, payload: { approval_id: id, total_cents: proposal.total_cents } });
+    return { approval };
   },
-  async capture(proposalId: string, orderId: string): Promise<CaptureResult> {
-    await delay();
-    const proposal = proposalById.get(proposalId);
-    const expectedOrder = orderByProposal.get(proposalId);
-    if (!proposal || proposal.source !== 'protected' || !expectedOrder || expectedOrder !== orderId) throw new ApiError('ORDER_MISMATCH', 'The order does not match the proposal.', 409);
-    const passed = !capturedProposalIds.has(proposalId);
-    const checks = Object.entries(verificationLabels).map(([id, detail]) => ({ id, passed, detail }));
-    const capture = passed ? { id: `MOCK-CAP-${String(captureNumber++).padStart(3, '0')}`, amount: (proposal.total_cents / 100).toFixed(2) } : null;
-    await appendAudit({ ts: new Date().toISOString(), actor: 'system', event_type: 'VERIFICATION_RESULT', mandate_id: proposal.mandate_id, proposal_id: proposalId, payload: { passed_checks: checks.filter(check => check.passed).length, total_checks: checks.length } });
-    if (passed && capture) {
-      capturedProposalIds.add(proposalId);
-      await appendAudit({ ts: new Date().toISOString(), actor: 'system', event_type: 'PAYMENT_CAPTURED', mandate_id: proposal.mandate_id, proposal_id: proposalId, payload: { capture_id: capture.id, amount: capture.amount } });
-    }
-    return { status: passed ? 'CAPTURED' : 'REFUSED', checks, capture };
+  async listApprovals(proposalId: string) {
+    return { approvals: [...approvalById.values()].filter(entry => entry.proposal_id === proposalId) };
   },
-  async getReceipt(proposalId: string) {
-    const proposal = proposalById.get(proposalId);
-    if (!proposal || !capturedProposalIds.has(proposalId)) throw new ApiError('NOT_CAPTURED', 'Receipt is available after capture.', 409);
-    const item = proposal.items[0];
-    const observation = products.find(product => product.product_id === item.sku);
-    const captureId = `MOCK-CAP-${proposalId.slice(-3)}`;
-    return { proposal_id: proposalId, status: 'CAPTURED', simulated: proposal.checkout_mode !== 'gateway',
-      disclosure: proposal.checkout_mode !== 'gateway' ? 'PayPal sandbox simulation. Nothing is purchased from this store and no real money moves.' : 'Demo store sandbox payment.',
-      product: { title: item.name, url: observation?.url ?? '', domain: observation?.domain ?? 'demo.localhost', price_cents: item.unit_price_cents, currency: proposal.currency, source: 'curated' },
-      paypal: { order_id: orderByProposal.get(proposalId)!, capture_id: captureId, amount: (proposal.total_cents / 100).toFixed(2) },
-      checks: Object.entries(verificationLabels).map(([id, detail]) => ({ id, passed: true, detail })), audit: { chain_ok: true, events_count: 3 }, created_at: proposal.created_at, captured_at: new Date().toISOString() };
+  async revokeApproval(approvalId: string) {
+    const existing = approvalById.get(approvalId);
+    if (!existing) throw new ApiError('APPROVAL_NOT_FOUND', 'Approval not found.', 404);
+    const updated: PurchaseApproval = { ...existing, status: 'REVOKED', revoked_at: new Date().toISOString(), revocation_reason: 'USER_REVOKED' };
+    approvalById.set(approvalId, updated);
+    return { approval: updated };
   },
   async getAudit(filters: { proposal_id?: string; mandate_id?: string } = {}): Promise<AuditResult> {
     await delay();
@@ -430,5 +444,5 @@ export const mock = {
     await delay();
     return { ...snapshotData as TestResults, source: 'snapshot' };
   },
-  async resetMock() { await auditWrite; currentMandate = null; profiles = [seededProfile()]; auditEvents.splice(0); proposalById.clear(); orderByProposal.clear(); capturedProposalIds.clear(); nextEventId = 1; captureNumber = 1; mandateNumber = 1; proposalNumber = 1; runNumber = 1; },
+  async resetMock() { await auditWrite; currentMandate = null; profiles = [seededProfile()]; auditEvents.splice(0); proposalById.clear(); nextEventId = 1; mandateNumber = 1; proposalNumber = 1; runNumber = 1; },
 };
