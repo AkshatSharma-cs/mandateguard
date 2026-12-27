@@ -11,7 +11,7 @@ import agentRouter, { catalogueRouter } from './routes/agent.js';
 import paymentsRouter, { paypalWebhook } from './routes/payments.js';
 import auditRouter from './routes/audit.js';
 import companionRouter from './routes/companion.js';
-import discoveryRouter from './routes/discovery.js';
+import discoveryRouter, { demoDiscovery } from './routes/discovery.js';
 import v1Router from './routes/v1.js';
 import { getStatus } from './status.js';
 import testsRouter from './routes/tests.js';
@@ -28,6 +28,7 @@ if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
 const publicDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public');
 
 app.use(express.json({ limit: '100kb' }));
+app.post('/api/demo/search', demoDiscovery);
 app.post(/^\/api\/paypal\/webhook$/, paypalWebhook);
 app.use((req, _res, next) => {
   req.cookies = Object.fromEntries((req.headers.cookie ?? '').split(';').map((item) => item.trim()).filter(Boolean)

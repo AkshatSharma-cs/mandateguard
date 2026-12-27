@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpLeft, Headphones, Keyboard, Mouse, Search, X } from 'lucide-react';
-import { ApiError, discoverProducts } from '../api/client';
+import { ApiError, discoverProducts, discoverDemoProducts } from '../api/client';
 import type { DiscoveryResponse } from '../types';
 import { Results } from '../components/ShoppingResults';
 import './shop.css';
@@ -33,6 +33,7 @@ function failure(error: unknown): SearchState {
 }
 
 export function Shop({ ensureGuest, restartGuest }: { ensureGuest?: () => Promise<unknown>; restartGuest?: () => Promise<unknown> }) {
+  const [demo, setDemo] = useState(false);
   const [query, setQuery] = useState('');
   const [state, setState] = useState<SearchState>({ kind: 'idle' });
   const current = useRef<AbortController | null>(null);
@@ -47,7 +48,8 @@ export function Shop({ ensureGuest, restartGuest }: { ensureGuest?: () => Promis
     input.current?.focus();
   }
 
-  async function search(value: string) {
+  async function search(value: string, controlled = demo) {
+    setDemo(controlled);
     const term = value.trim();
     if (!term) return reset();
     current.current?.abort();
@@ -57,9 +59,9 @@ export function Shop({ ensureGuest, restartGuest }: { ensureGuest?: () => Promis
     setState({ kind: 'loading' });
     input.current?.focus();
     try {
-      await ensureGuest?.();
+      if (!controlled) await ensureGuest?.();
       if (controller.signal.aborted) return;
-      const data = await discoverProducts({ query: term }, controller.signal);
+      const data = await (controlled ? discoverDemoProducts : discoverProducts)({ query: term }, controller.signal);
       if (!controller.signal.aborted) setState({ kind: 'results', data });
     } catch (error) {
       if (!controller.signal.aborted) setState(failure(error));
@@ -68,6 +70,11 @@ export function Shop({ ensureGuest, restartGuest }: { ensureGuest?: () => Promis
 
   return <div className={idle ? 'container shop shop-start' : 'container shop'}>
     <div className="shop-search">
+      <div className="actions">
+        <button type="button" aria-pressed={demo} onClick={() => void search('products', true)}>Explore demonstration catalogue</button>
+        {demo && <button type="button" onClick={() => { setDemo(false); reset(); }}>Search Shopify</button>}
+      </div>
+      {demo && <p>Controlled demonstration · Sandbox only</p>}
       <h1 className={idle ? undefined : 'visually-hidden'}>What are you looking for?</h1>
       {idle && <p className="shop-intro">Compare products across stores and find options that meet your requirements.</p>}
       <form role="search" onSubmit={event => { event.preventDefault(); void search(query); }}>
@@ -85,16 +92,18 @@ export function Shop({ ensureGuest, restartGuest }: { ensureGuest?: () => Promis
       </section>}
     </div>
     <div role="status" className="shop-status">
-      {state.kind === 'loading' && 'Searching Shopify…'}
+      {state.kind === 'loading' && (demo ? 'Searching demonstration inventory…' : 'Searching Shopify…')}
       {state.kind === 'results' && <span className="visually-hidden">{state.data.matches.length} matches, {state.data.needs_evidence.length} need more information.</span>}
     </div>
     {state.kind === 'error' && <div role="alert" className="shop-error">
       {state.message}
+      {!demo && !state.expired && <button type="button" onClick={() => void search(query || 'products', true)}>Explore demonstration products</button>}
       {state.canRestart && restartGuest && <button type="button" onClick={() => {
         void restartGuest().then(() => search(query)).catch(error => setState(failure(error)));
       }}>Start a new guest workspace</button>}
       {state.expired && <button type="button" onClick={() => window.location.reload()}>Reload</button>}
     </div>}
+    {demo && state.kind === 'results' && <p><a href="#/console">Create a mandate to evaluate and approve a demonstration purchase</a></p>}
     {state.kind === 'results' && <Results data={state.data} draft={query} />}
   </div>;
 }

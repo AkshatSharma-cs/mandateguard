@@ -6,7 +6,7 @@ const defaultDemoDomains = () => [...new Set(getProducts()
     const slug = String(product.merchant_id ?? 'catalogue').toLowerCase().replace(/^m_/, '').replace(/[^a-z0-9-]/g, '') || 'catalogue';
     return String(product.domain ?? `${slug}.localhost`).toLowerCase();
   })
-  .filter((domain) => domain.endsWith('.localhost')))];
+  .filter((domain) => domain.endsWith('.localhost') || getProducts().some(product => product.provider === 'mg_demo' && product.domain === domain)))];
 
 export function getDemoStoreDomains(value = process.env.DEMO_STORE_DOMAINS) {
   const configured = typeof value === 'string' && value.trim()

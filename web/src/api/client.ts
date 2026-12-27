@@ -273,6 +273,10 @@ export const getPublicConfig = api.getPublicConfig;
 export const getTestResults = api.getTestResults;
 export { ApiError };
 
+export function discoverDemoProducts(input: DiscoveryRequest, signal: AbortSignal) {
+  return request<DiscoveryResponse>('/api/demo/search', { method: 'POST', body: JSON.stringify(input), signal });
+}
+
 export function discoverProducts(input: DiscoveryRequest, signal: AbortSignal) {
   return request<DiscoveryResponse>(API_BASE + '/discovery/search', {
     method: 'POST', body: JSON.stringify(input), signal,

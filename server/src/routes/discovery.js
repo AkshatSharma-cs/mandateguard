@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { inventory } from '../catalogue/demo.js';
 import { z } from 'zod';
 import config from '../config.js';
 import { searchProducts } from '../catalogue/index.js';
@@ -153,7 +154,7 @@ const providerWarnings = {
   unavailable: { code: 'PROVIDER_UNAVAILABLE', message: 'Shopify discovery is temporarily unavailable.' },
 };
 
-function searchResponse(constraints, candidates, status) {
+function searchResponse(constraints, candidates, status, demo = false) {
   const confirmed = [];
   const needsEvidence = [];
   const rejections = {};
@@ -164,6 +165,10 @@ function searchResponse(constraints, candidates, status) {
       rejections[code] = (rejections[code] ?? 0) + 1;
     } else {
       const item = project(candidate, assessment);
+      if (demo) {
+        item.evidence_limitations = ['CONTROLLED_DEMO', 'SELLER_NOT_VERIFIED', 'RATING_UNKNOWN'];
+        item.policy = { controlled: true, label: 'Demonstration', messages: [] };
+      }
       if (assessment.outcome === 'MATCH') confirmed.push({ ...item, matched_preferences: matchedPreferences(candidate, constraints) });
       else needsEvidence.push(item);
     }
@@ -171,7 +176,7 @@ function searchResponse(constraints, candidates, status) {
   const { intent } = constraints;
   const { matches, mode, recommended_offer_id } = rankOffers(confirmed, constraints);
   needsEvidence.sort((a, b) => a.offer_id.localeCompare(b.offer_id));
-  const warnings = [providerWarnings[status]];
+  const warnings = [demo ? { code: 'CONTROLLED_DEMO', message: 'Controlled demonstration inventory. No real goods are shipped. Merchant verification and explicit approval are required before Sandbox checkout.' } : providerWarnings[status]];
   if (intent.sort?.field === 'rating' && mode === 'best_match' && matches.length) {
     warnings.push({ code: 'RATINGS_UNAVAILABLE', message: 'Comparable ratings are unavailable. Showing best matches.' });
   }
@@ -182,18 +187,19 @@ function searchResponse(constraints, candidates, status) {
   const shownPending = needsEvidence.slice(0, constraints.limit - shownMatches.length);
   const shown = shownMatches.length + shownPending.length;
   const { query, market: marketContext, category: requestedCategory, item_price, attributes, exclude } = constraints;
-  return responseSchema.parse({
+  const response = {
     intent, recommended_offer_id, ranking_mode: mode,
     context: { query, market: marketContext, category: requestedCategory, item_price, attributes, exclude },
     discovery_only: true, checkout_eligible: false,
-    provider: { name: 'shopify', status },
+    provider: { name: demo ? 'demo' : 'shopify', status },
     warnings: [...warnings, ...(shown < matches.length + needsEvidence.length
       ? [{ code: 'DISPLAY_LIMIT', message: 'More candidates passed filtering than the display limit can show.' }] : [])],
     counts: { candidates: candidates.length, match: matches.length, needs_evidence: needsEvidence.length,
       reject: candidates.length - confirmed.length - needsEvidence.length, shown },
     limits: { retrieval: retrievalLimit, display: constraints.limit },
     matches: shownMatches, needs_evidence: shownPending, rejections,
-  });
+  };
+  return demo ? response : responseSchema.parse(response);
 }
 
 export function createDiscoveryRouter({ search = searchProducts, rateLimit = consumeRateLimit,
@@ -248,3 +254,29 @@ export function createDiscoveryRouter({ search = searchProducts, rateLimit = con
 }
 
 export default createDiscoveryRouter();
+
+export function demoDiscovery(req, res) {
+  if (!config.INCLUDE_DEMO_LISTINGS) return res.status(404).json({ error: { message: 'Demonstration inventory is unavailable.' } });
+  const input = requestSchema.safeParse(req.body);
+  if (!input.success) return res.status(400).json({ error: { message: 'Enter valid search parameters.' } });
+  let constraints;
+  try { constraints = discoveryConstraints(input.data); }
+  catch (error) {
+    if (!(error instanceof ParseError)) throw error;
+    return res.status(400).json({ error: { message: error.message } });
+  }
+  const observed = new Date().toISOString();
+  const candidates = inventory().map(item => ({
+    title: item.title, specifications: null, image_url: null, retrieved_at: observed, observed_at: observed,
+    product: { id: item.product_id, title: item.title, brand: null, manufacturer: null, model: null,
+      categories: [{ value: item.category }], specifications: null, rating: null },
+    variant: { id: item.variant_id, title: item.title, options: [], specifications: null, rating: null },
+    offer: { id: item.product_id, variant_id: item.variant_id, url: item.url,
+      price: { amount: item.price_cents, currency: item.currency }, available: item.in_stock,
+      condition: [], shipping_estimates: [] },
+    retailer: { id: item.merchant_id, domain: item.domain },
+    seller: { id: item.merchant_id, name: item.merchant_name },
+  }));
+  res.set('Cache-Control', 'no-store');
+  return res.json(searchResponse(constraints, candidates, 'available', true));
+}

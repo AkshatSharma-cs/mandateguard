@@ -12,7 +12,7 @@ export function inventory() {
       merchant_id: demoMerchant.merchant_id, merchant_name: demoMerchant.name, provider_seller_id: 'controlled-store',
       title: 'Demo · ' + row.title, description: row.title + ' (' + row.variant_id + '). Sandbox only.',
       availability: row.in_stock === true ? 'in stock' : 'out of stock', first_party: true, is_bundle: false, currency: 'USD',
-      domain: 'demo.localhost', url: 'http://demo.localhost:' + config.PORT + '/demo-store/' + product_id + '.html' };
+      domain: new URL(config.APP_BASE_URL).hostname, url: new URL('/demo-store/' + product_id + '.html', config.APP_BASE_URL).href };
   });
 }
 

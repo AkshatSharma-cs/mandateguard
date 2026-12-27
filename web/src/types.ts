@@ -154,7 +154,7 @@ export interface DiscoveryResponse extends DiscoveryOnly {
     attributes: { connectivity: Connectivity[]; keyboard_type: KeyboardType | null };
     exclude: Exclusion[];
   };
-  provider: { name: 'shopify'; status: 'available' | 'disabled' | 'rate_limited' | 'unavailable' };
+  provider: { name: 'shopify' | 'demo'; status: 'available' | 'disabled' | 'rate_limited' | 'unavailable' };
   warnings: { code: string; message: string }[];
   counts: { candidates: number; match: number; needs_evidence: number; reject: number; shown: number };
   limits: { retrieval: number; display: number };
