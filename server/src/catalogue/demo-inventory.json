@@ -1,0 +1,7 @@
+[
+  {"in_stock":true,"category":"mouse","title":"Wireless mouse","price_cents":1499,"variant_id":"graphite"},
+  {"in_stock":true,"category":"keyboard","title":"Mechanical keyboard","price_cents":4999,"variant_id":"red-switch"},
+  {"in_stock":true,"category":"headset","title":"USB headset","price_cents":2599,"variant_id":"black"},
+  {"in_stock":true,"category":"monitor","title":"24-inch monitor","price_cents":8999,"variant_id":"144hz"},
+  {"in_stock":true,"category":"webcam","title":"USB webcam","price_cents":3499,"variant_id":"1080p"}
+]
