@@ -50,8 +50,11 @@
 .compare-bar { background: white; z-index: 3; padding-block: 10px; position: sticky; top: 0; border-bottom: 1px solid var(--color-line); margin-bottom: 18px; }
 .compare-bar span { margin-right: auto; }
 .comparison p { margin-block: 8px 24px; }
-.compare-line { display: grid; grid-template-columns: 180px repeat(var(--count),minmax(0,1fr)); gap: 16px; padding: 16px 0; border-top: 1px solid var(--color-line); }
+.comparison { min-width: 0; max-width: 100%; }
+.comparison-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
+.compare-line { display: grid; grid-template-columns: 180px repeat(var(--count),minmax(220px,1fr)); min-width: calc(180px + var(--count) * 220px); gap: 16px; padding: 16px 0; border-top: 1px solid var(--color-line); }
 .compare-line > span { color: var(--color-ink-2); }
+.compare-line > div { position: relative; min-width: 0; }
 .compare-line .shop-retailer-link { text-align: center; margin: 0; }
 @media (max-width: 760px) {
   .split, .split.review, .history li { grid-template-columns: minmax(0,1fr); }
@@ -59,8 +62,8 @@
   .workspace .button { font-size: 15px; padding-inline: 15px; }
   .history time { font-size: 14px; }
   .review aside { padding: 18px; }
-  .compare-line { grid-template-columns: repeat(var(--count),minmax(0,1fr)); gap: 8px; font-size: 14px; padding-block: 12px; }
-  .compare-line > span { grid-column: 1/-1; font-weight: 500; }
+  .compare-line { grid-template-columns: 120px repeat(var(--count),minmax(220px,1fr)); min-width: calc(120px + var(--count) * 220px); gap: 10px; font-size: 14px; padding-block: 12px; }
+  .compare-line > span { font-weight: 500; }
   .compare-line .shop-retailer-link { font-size: 14px; gap: 0; }
   .compare-line svg { display: none; }
   .compare-bar { gap: 9px; font-size: 14px; }
@@ -75,7 +78,7 @@
 }
 
 .workspace .stack h2 + p { margin-top: 0; }
-.compare-line:first-of-type { position: sticky; top: 60px; background: white; z-index: 1; box-shadow: 0 1px var(--color-line); }
+.compare-line:first-of-type { background: var(--color-paper); box-shadow: 0 1px var(--color-line); }
 .compare-line strong { display: block; max-height: 18svh; overflow-y: auto; }
 .compare-bar { min-height: 60px; }
 @media (min-width: 761px) and (max-height: 780px) {
@@ -83,9 +86,6 @@
   .workspace > .split { margin-top: 18px; padding-top: 18px; }
   .facts div { padding-block: 8px; }
   .workspace > button + h1 { margin-top: 10px; }
-}
-@media (max-width: 360px) {
-  .compare-line:first-of-type { position: static; }
 }
 .split .pick:last-of-type + a { display: inline-block; margin-top: 18px; }
 

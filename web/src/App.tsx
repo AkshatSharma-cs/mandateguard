@@ -124,7 +124,7 @@ export default function App() {
   return <>
       <Header hash={hash} email={user?.email} signedIn={!!user} guest={user?.guest} signOut={signOut} />
       {(!user || user.guest) && !authPage && hash !== '#/about' && <aside className="container guest-note">
-        <span>You’re browsing as a guest. Create an account to keep your workspace. Sandbox transactions and audit records may be retained.</span>
+        <span>You’re using temporary guest access. Create an account to keep your workspace. Server-side financial and audit records may be retained.</span>
         <a href="#/sign-in" onClick={() => setReturnTo(hash)}>Sign in</a>
         <a href="#/register" onClick={() => setReturnTo(hash)}>Create account</a>
       </aside>}

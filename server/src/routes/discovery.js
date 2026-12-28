@@ -167,7 +167,7 @@ function searchResponse(constraints, candidates, status, demo = false) {
       const item = project(candidate, assessment);
       if (demo) {
         item.evidence_limitations = ['CONTROLLED_DEMO', 'SELLER_NOT_VERIFIED', 'RATING_UNKNOWN'];
-        item.policy = { controlled: true, label: 'Demonstration', messages: [] };
+        item.policy = { controlled: true, label: 'Controlled demo registry', messages: ['Registry evidence covers this synthetic inventory only; no independent real-world merchant verification is claimed.'] };
       }
       if (assessment.outcome === 'MATCH') confirmed.push({ ...item, matched_preferences: matchedPreferences(candidate, constraints) });
       else needsEvidence.push(item);
@@ -176,7 +176,7 @@ function searchResponse(constraints, candidates, status, demo = false) {
   const { intent } = constraints;
   const { matches, mode, recommended_offer_id } = rankOffers(confirmed, constraints);
   needsEvidence.sort((a, b) => a.offer_id.localeCompare(b.offer_id));
-  const warnings = [demo ? { code: 'CONTROLLED_DEMO', message: 'Controlled demonstration inventory. No real goods are shipped. Merchant verification and explicit approval are required before Sandbox checkout.' } : providerWarnings[status]];
+  const warnings = [demo ? { code: 'CONTROLLED_DEMO', message: 'Discovery results come from a controlled demonstration registry. They do not establish independent real-world merchant verification; no real goods are shipped.' } : providerWarnings[status]];
   if (intent.sort?.field === 'rating' && mode === 'best_match' && matches.length) {
     warnings.push({ code: 'RATINGS_UNAVAILABLE', message: 'Comparable ratings are unavailable. Showing best matches.' });
   }
@@ -267,13 +267,13 @@ export function demoDiscovery(req, res) {
   }
   const observed = new Date().toISOString();
   const candidates = inventory().map(item => ({
-    title: item.title, specifications: null, image_url: null, retrieved_at: observed, observed_at: observed,
+    title: item.title, specifications: item.specifications, image_url: null, retrieved_at: observed, observed_at: observed,
     product: { id: item.product_id, title: item.title, brand: null, manufacturer: null, model: null,
       categories: [{ value: item.category }], specifications: null, rating: null },
-    variant: { id: item.variant_id, title: item.title, options: [], specifications: null, rating: null },
+    variant: { id: item.variant_id, title: item.title, options: Object.entries(item.specifications ?? {}).map(([name, value]) => ({ name, label: String(value) })), specifications: item.specifications, rating: null },
     offer: { id: item.product_id, variant_id: item.variant_id, url: item.url,
       price: { amount: item.price_cents, currency: item.currency }, available: item.in_stock,
-      condition: [], shipping_estimates: [] },
+      condition: [], shipping_estimates: [{ options: [{ title: 'Demonstration terms', total: { amount: 0, currency: 'USD' } }] }] },
     retailer: { id: item.merchant_id, domain: item.domain },
     seller: { id: item.merchant_id, name: item.merchant_name },
   }));

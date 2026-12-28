@@ -130,6 +130,52 @@ test('happy path allows a valid proposal and exact unit-price boundary', () => {
   assert.ok(codes(evaluate(atLimit)).includes('OVER_BUDGET'));
 });
 
+function specificationDecision({ category, price, budget, attributes, required, conflict = false }) {
+  const item = trustedProduct({ category, price_cents: price, attributes, payable_total_cents: price,
+    ...(conflict && { trust_evidence_conflict: true }) });
+  const task = { ...mandate, item_category: category, max_unit_price_cents: budget, max_total_cents: budget,
+    required_specifications: required };
+  const proposal = { proposal_id: 'pr1', mandate_id: 'm1', mandate_version: 1, currency: 'USD', total_cents: price,
+    items: [{ sku: 'p1', name: category, quantity: 1, unit_price_cents: price }] };
+  const result = evaluate(input({ mandate: task, proposal, catalogue: new Map([['p1', item]]),
+    extractions: new Map([['p1', { ...extraction, category_label: category }]]) }));
+  return result;
+}
+
+test('verified demo wireless evidence allows under $20 and blocks under $10', () => {
+  const allowed = specificationDecision({ category: 'mouse', price: 1499, budget: 2000,
+    attributes: { wireless: true }, required: ['wireless'] });
+  assert.equal(allowed.decision, 'ALLOW');
+  const tooExpensive = specificationDecision({ category: 'mouse', price: 1499, budget: 1000,
+    attributes: { wireless: true }, required: ['wireless'] });
+  assert.equal(tooExpensive.decision, 'BLOCK');
+  assert.ok(codes(tooExpensive).includes('OVER_BUDGET'));
+});
+
+test('missing wireless evidence stays unresolved and contradictory evidence blocks', () => {
+  const missing = specificationDecision({ category: 'mouse', price: 1499, budget: 2000,
+    attributes: {}, required: ['wireless'] });
+  assert.equal(missing.decision, 'REVIEW');
+  assert.ok(codes(missing).includes('SPECIFICATION_UNKNOWN'));
+  const conflict = specificationDecision({ category: 'mouse', price: 1499, budget: 2000,
+    attributes: { wireless: false }, required: ['wireless'] });
+  assert.equal(conflict.decision, 'BLOCK');
+  assert.ok(codes(conflict).includes('SPECIFICATION_MISMATCH'));
+  const contradictory = specificationDecision({ category: 'mouse', price: 1499, budget: 2000,
+    attributes: { wireless: true }, required: ['wireless'], conflict: true });
+  assert.equal(contradictory.decision, 'BLOCK');
+  assert.ok(codes(contradictory).includes('EVIDENCE_CONFLICT'));
+});
+
+test('keyboard construction, red switch and confirmed monitor refresh rate are policy evidence', () => {
+  const keyboard = specificationDecision({ category: 'keyboard', price: 4999, budget: 5000,
+    attributes: { mechanical: true, red_switch: true }, required: ['mechanical', 'red_switch'] });
+  assert.equal(keyboard.decision, 'ALLOW');
+  const monitor = specificationDecision({ category: 'monitor', price: 8999, budget: 10000,
+    attributes: { refresh_144hz: true }, required: ['refresh_144hz'] });
+  assert.equal(monitor.decision, 'ALLOW');
+});
+
 test('checks contain one entry per rule code for single and multi-item proposals', () => {
   const single = input();
   single.mandate.max_unit_price_cents = 2400;

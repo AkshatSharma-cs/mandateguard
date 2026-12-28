@@ -95,7 +95,7 @@ function deterministicTaskFallback(instruction) {
   // A fallback is safe only when the buyer explicitly named a supported product category.
   // Spending limits remain subject to the same numeric cross-check and confirmation flow.
   if (parsed.category_terms.length === 0) {
-    const error = new Error('The language model is unavailable. State a supported product category, such as keyboard, and try again.');
+    const error = new Error('Deterministic parsing is active, but it could not identify a supported product category. Add a category such as keyboard and try again.');
     error.code = 'PARSE_ERROR';
     throw error;
   }

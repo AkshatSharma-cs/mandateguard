@@ -14,6 +14,10 @@ async (page, screenshots) => {
         const req = route.request();
         const path = new URL(req.url()).pathname;
         const send = (json, status = 200) => route.fulfill({ status, json });
+        if (!path.startsWith('/api/'))
+            return route.continue();
+        if (path === '/api/status')
+            return send({ discovery: { shopify_enabled: true, demo_listings: false, provider: 'shopify' } });
         if (path != '/api/discovery/search')
             return send({ '/api/auth/me': { user: { email: 'alex@example.org' } }, '/api/audit': { events: [], chain_ok: true }, '/api/v1/profiles': { profiles: [] }, '/api/catalogue': { products: [] } }[path] || {});
         const { query } = req.postDataJSON();
@@ -53,7 +57,7 @@ async (page, screenshots) => {
     await field.waitFor();
     await field.fill('keyboard');
     expect(!requests.length, 'no autosearch');
-    for (const name of ['Mechanical keyboard under $50', 'USB-C headphones under $30', 'Wireless mouse under $20']) {
+    for (const name of ['Mechanical keyboard under $50', 'USB headset under $30', 'Wireless mouse under $20']) {
         await page.getByRole('button', { name }).press('Enter');
         await page.locator('article').first().waitFor();
         expect(requests.at(-1)[0] === name, name);
@@ -135,7 +139,7 @@ async (page, screenshots) => {
             await close.click();
         }
     }
-    for (const [term, label] of [['empty', 'No matches found'], ['bad', 'Choose one'], ['quota', 'Too many'], ['down', 'temporarily unavailable'], ['offline', 'Couldn’t connect'], ['disabled', 'turned off'], ['expired', 'session may have expired']]) {
+    for (const [term, label] of [['empty', 'No matches found'], ['bad', 'Choose one'], ['quota', 'limiting searches'], ['down', 'temporarily unavailable'], ['offline', 'Couldn’t connect'], ['disabled', 'disabled'], ['expired', 'session may have expired']]) {
         await submit(term);
         await page.getByText(label, { exact: false }).waitFor();
         expect(await page.locator('article').count() === 0, term);
