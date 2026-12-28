@@ -187,3 +187,9 @@ button.shop-image:hover { background: var(--color-tint); }
   .shop-detail-bar, .shop-detail-body { padding-inline: 18px; }
   .shop-detail .shop-image { height: 182px; }
 }
+
+.shop-retailer-filter { margin-top: 1rem; }
+.shop-retailer-filter summary { color: var(--color-brand); cursor: pointer; width: fit-content; }
+.shop-retailer-filter fieldset { margin-top: .5rem; padding: .75rem; border: 1px solid var(--color-line); }
+.shop-retailer-options { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin-bottom: .75rem; }
+.shop-retailer-options label { display: inline-flex; align-items: center; gap: .35rem; }
