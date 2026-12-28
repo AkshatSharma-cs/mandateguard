@@ -31,7 +31,7 @@ const reasons: Record<string, string> = {
 };
 
 const limitations: Record<string, string> = {
-  SELLER_NOT_VERIFIED: 'Seller identity hasn’t been independently checked.',
+  SELLER_NOT_VERIFIED: 'No independent real-world merchant verification is claimed for this controlled demonstration.',
   PROVIDER_REPORTED_EVIDENCE: 'Listing details come from Shopify.',
   OBSERVATION_TIME_UNKNOWN: 'The last listing update is unknown.',
   CONDITION_INFERRED: 'Item condition was inferred from the listing.',
@@ -61,8 +61,12 @@ function shipping(option: PresentedOffer['shipping_estimates'][number], itemPric
 
 function Photo({ item }: { item: PresentedOffer }) {
   const [failed, setFailed] = useState(false);
+  const demoImage = item.product_id.startsWith('demo-')
+    ? `${import.meta.env.BASE_URL}demo-products/${item.product_id.slice(5)}.svg` : null;
+  const source = demoImage ?? item.image_url;
   return item.image_url && !failed
-    ? <img src={item.image_url} alt={item.title} referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+    ? <img src={source ?? undefined} alt={item.title} referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+    : demoImage ? <img src={demoImage} alt={item.title} />
     : <span>Image unavailable</span>;
 }
 
@@ -107,21 +111,24 @@ type OpenOffer = (item: PresentedOffer, trigger: HTMLButtonElement) => void;
 function Compare({ items }: { items: PresentedOffer[] }) {
   const missing = 'Unavailable';
   const fields = (specs: PresentedOffer['specifications']) => Object.entries(specs ?? {})
-    .map(([key, value]) => readable(key) + ': ' + (typeof value === 'boolean' ? value ? 'Yes' : 'No' : value)).join(' · ');
-  const rows: [string, (offer: PresentedOffer) => React.ReactNode][] = [
+    .map(([key, value]) => readable(key) + ': ' + (typeof value === 'boolean' ? value ? 'Yes' : 'No'
+      : key === 'refresh_rate' && typeof value === 'number' ? value + ' Hz' : value)).join(' · ');
+  const rows: [string, (offer: PresentedOffer) => React.ReactNode, boolean?][] = [
     ['Product', i => <strong>{i.title}</strong>],
     ['Selected variant', i => fields(Object.fromEntries(variantSpecs(i))) || i.variant_id],
     ['Price', i => price(i.price_cents, i.currency)],
-    ['Estimated shipping', i => i.shipping_estimates.map(q => shipping(q, i.price_cents)).join(' / ')],
+    ['Estimated shipping', i => i.shipping_estimates.map(q => shipping(q, i.price_cents)).join(' / '), true],
+    ['Tax', i => i.policy?.controlled ? '$0 · controlled demo terms' : 'Not confirmed', true],
+    ['Payable total', i => i.policy?.controlled ? price(i.price_cents, i.currency) : 'Not established', true],
     ['Estimated subtotal', i => i.shipping_estimates.map(q => {
       const cost = shippingCost(q, i.price_cents);
       return (cost == null || i.price_cents == null || i.currency !== q.currency ? missing : price(i.price_cents + cost, i.currency)) + (q.title ? ' · ' + q.title : '');
-    }).join(' / ')],
-    ['Rating', i => i.rating && i.rating.value + '/' + i.rating.scale_max + (i.rating.scope === 'product' ? ' overall' : '')],
-    ['Reviews', i => i.rating?.count?.toLocaleString()],
+    }).join(' / '), true],
+    ['Rating', i => i.rating && i.rating.value + '/' + i.rating.scale_max + (i.rating.scope === 'product' ? ' overall' : ''), true],
+    ['Reviews', i => i.rating?.count?.toLocaleString(), true],
     ['Availability', i => stock[i.availability]],
     ['Merchant', i => i.seller.name || i.retailer.domain],
-    ['Merchant verification', i => i.seller.verified === false ? 'Not verified' : i.seller.verified ? 'Verified' : missing],
+    ['Verification stage', i => i.policy?.controlled ? 'Controlled demo registry · no independent merchant verification' : i.seller.verified === false ? 'Not verified' : i.seller.verified ? 'Merchant evidence checked for this discovery result' : missing],
     ['Specifications', i => fields(i.specifications)],
     ['Product details (may vary)', i => fields(i.product_specifications ?? null)],
     ['Inferred options', i => i.options?.map(o => o.name + ': ' + o.label).join(' · ')],
@@ -129,18 +136,24 @@ function Compare({ items }: { items: PresentedOffer[] }) {
       ...i.evidence_limitations.map(c => limitations[c] || readable(c.toLowerCase()))].join(' ') || 'None reported'],
     ['Retailer', i => <RetailerLink item={i} />],
   ];
+  const visibleRows = rows.filter(([, render, optional]) => !optional || items.some(item => {
+    const value = render(item);
+    return value != null && value !== '' && value !== missing;
+  }));
   return <section className="comparison">
     <h2>Product comparison</h2>
     <p>Estimates include the item and shipping before tax. Check final charges before approving or visiting a retailer.</p>
-    {rows.map(([name, render]) => <div className="compare-line" key={name} style={{'--count': items.length} as React.CSSProperties}>
+    <div className="comparison-scroll" role="region" aria-label="Scrollable product comparison" tabIndex={0}>
+    {visibleRows.map(([name, render]) => <div className="compare-line" key={name} style={{'--count': items.length} as React.CSSProperties}>
       <span>{name}</span>{items.map((i, index) => <div key={index}>
         <span className="visually-hidden">{i.title}: </span>{render(i) || missing}
       </div>)}
     </div>)}
+    </div>
   </section>;
 }
 
-function Offer({ item, open, recommended, selected, toggle }: { selected: PresentedOffer[]; toggle: () => void; item: PresentedOffer; open: OpenOffer; recommended: boolean }) {
+function Offer({ item, open, recommended, selected, toggle, createMandate }: { selected: PresentedOffer[]; toggle: () => void; item: PresentedOffer; open: OpenOffer; recommended: boolean; createMandate: (item: PresentedOffer) => void }) {
   const variant = variantSpecs(item).slice(0, 2).map(([name, value]) => readable(name) + ': ' + value).join(' · ');
   return <article className="shop-item">
     <button type="button" className="shop-image" aria-haspopup="dialog" aria-label={'View details for ' + item.title}
@@ -161,15 +174,16 @@ function Offer({ item, open, recommended, selected, toggle }: { selected: Presen
     <div className="shop-price"><strong>{price(item.price_cents, item.currency)}</strong><span>{stock[item.availability]}</span></div>
     <div className="shop-shipping">
       <Truck size={17} aria-hidden="true" />
-      <span>{item.shipping_estimates.length ? shipping(item.shipping_estimates[0], item.price_cents) : 'Shipping estimate unavailable'}</span>
+      <span>{item.policy?.controlled ? 'Shipping $0 · tax $0 · no goods shipped' : item.shipping_estimates.length ? shipping(item.shipping_estimates[0], item.price_cents) : 'Shipping estimate unavailable'}</span>
     </div>
     <RetailerLink item={item} />
+    {item.policy?.controlled && <button className="button button-outline button-sm shop-mandate-action" type="button" onClick={() => createMandate(item)}>Create mandate</button>}
     <label className="tick"><input type="checkbox" checked={selected.includes(item)} onChange={toggle}
       disabled={selected.length === 3 && !selected.includes(item)} />Compare<span className="visually-hidden"> {item.title}</span></label>
   </article>;
 }
 
-function Details({ item }: { item: PresentedOffer }) {
+function Details({ item, createMandate }: { item: PresentedOffer; createMandate: (item: PresentedOffer) => void }) {
   const { rating, shipping_estimates: estimates } = item;
   const notes = (item.evidence_limitations ?? []).map(code => limitations[code]).filter(Boolean);
   const specs = Object.entries({ ...(item.brand && { brand: item.brand }),
@@ -193,14 +207,16 @@ function Details({ item }: { item: PresentedOffer }) {
         ' · ' + rating.count.toLocaleString('en-US') + (rating.count === 1 ? ' review' : ' reviews')}
         {rating.scope === 'product' && ' · Overall product'}</p>}
       <RetailerLink item={item} />
+      {item.policy?.controlled && <button className="button button-primary shop-mandate-action" type="button" onClick={() => createMandate(item)}>Create mandate</button>}
       <OpenQuestions item={item} />
       {variant.length > 0 && <DetailFields title="Variant details" fields={variant} />}
       {!!item.options?.length && <DetailFields title="Inferred options" fields={item.options.map(o => [o.name, o.label])} />}
       {specs.some(field => !variant.some(([key]) => field[0] === key)) &&
         <DetailFields title="Specifications" fields={specs.filter(field => !variant.some(([key]) => field[0] === key))} />}
       {general.length > 0 && <DetailFields title="Product specifications · may vary by option" fields={general} />}
-      <section><h3>Shipping estimates</h3>
-        {estimates.length ? <ul>{estimates.map((option, i) => <li key={i}>{shipping(option, item.price_cents)}</li>)}</ul> : <p>No estimate available</p>}
+      <section><h3>Shipping and tax</h3>
+        {item.policy?.controlled ? <p>$0 shipping · $0 tax under controlled demonstration terms. No goods are shipped.</p>
+          : estimates.length ? <ul>{estimates.map((option, i) => <li key={i}>{shipping(option, item.price_cents)}</li>)}</ul> : <p>No estimate available</p>}
       </section>
       {notes.length > 0 && <section><h3>About this listing</h3><ul>{notes.map(note => <li key={note}>{note}</li>)}</ul></section>}
     </div>
@@ -223,7 +239,7 @@ function constraintLabel({ field, value, operator, unit }: DiscoveryConstraint) 
   return comparison + ' ' + amount + scope;
 }
 
-export function Results({ data, draft }: { data: PresentedResults; draft: string }) {
+export function Results({ data, draft, defaultCatalogue = false, createMandate = () => {} }: { data: PresentedResults; draft: string; defaultCatalogue?: boolean; createMandate?: (item: PresentedOffer) => void }) {
   const [selected, select] = useState<PresentedOffer[]>([]);
   const [comparing, compare] = useState(false);
   const bar = useRef<HTMLDivElement>(null);
@@ -248,15 +264,15 @@ export function Results({ data, draft }: { data: PresentedResults; draft: string
     setItem(offer);
   };
   const grid = (offers: PresentedOffer[]) => <div className="shop-grid">{offers.map(offer =>
-    <Offer key={JSON.stringify([offer.product_id, offer.variant_id, offer.offer_id, offer.image_url])} item={offer} open={open} selected={selected}
+    <Offer key={JSON.stringify([offer.product_id, offer.variant_id, offer.offer_id, offer.image_url])} item={offer} open={open} selected={selected} createMandate={createMandate}
       toggle={() => select(list => list.includes(offer) ? list.filter(x => x !== offer) : [...list, offer].slice(0, 3))}
       recommended={offer.outcome === 'MATCH' && offer.offer_id === data.recommended_offer_id} />)}
   </div>;
 
   return <>
     <section className="shop-context">
-      <h2>{count ? count + (count === 1 ? ' matching product' : ' matching products') : 'No matches found'}</h2>
-      {draft.trim() !== query && <p>For “{query}”</p>}
+      <h2>{defaultCatalogue ? 'Explore demo products' : count ? count + (count === 1 ? ' matching product' : ' matching products') : 'No matches found'}</h2>
+      {!defaultCatalogue && draft.trim() !== query && <p>For “{query}”</p>}
       <p>{constraints}</p>
       {data.warnings.map(({ code, message }) => <p key={code} className="shop-warning">
         {code === 'BOUNDED_PROVIDER_SAMPLE' ? 'Selected listings from Shopify. Check final price and shipping at the retailer.'
@@ -284,7 +300,7 @@ export function Results({ data, draft }: { data: PresentedResults; draft: string
         <Dialog.Overlay className="shop-detail-overlay" />
         <Dialog.Content className="shop-detail" aria-describedby={undefined}
           onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus({ preventScroll: true }); }}>
-          <Details item={item} />
+          <Details item={item} createMandate={createMandate} />
         </Dialog.Content>
       </Dialog.Portal>}
     </Dialog.Root>

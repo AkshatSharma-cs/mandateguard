@@ -25,6 +25,7 @@
 .guest-note { padding-block: .7rem; color: #34435a; font-size: .9rem; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; }
 .guest-note a { color: #153a82; text-decoration: underline; }
 @media(max-width: 660px) { .about-hero,.about-why,.about-benefits { grid-template-columns: 1fr; } .about-steps { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media(max-width: 600px) { .guest-note { padding-block: .35rem; gap: .15rem .75rem; line-height: 1.35; } .guest-note span { flex-basis: 100%; } .guest-note a { min-height: 32px; display: inline-flex; align-items: center; } }
 @media(prefers-reduced-motion: reduce) { .about-example li { animation: none; } }
 
 .activity { max-width: 1060px; }

@@ -14,7 +14,9 @@ function trustStatus(candidate: Candidate) {
 
 function verification(candidate: Candidate) {
   const trusted = trustStatus(candidate);
-  return trusted == null ? 'Verification unavailable' : trusted ? 'Website and seller verified' : 'Verification failed';
+  const controlled = candidate.observation.source === 'curated' && candidate.product_id.startsWith('demo-');
+  if (controlled) return trusted === true ? 'Controlled demo registry verified · no independent merchant verification' : 'Controlled demo registry verification failed';
+  return trusted == null ? 'Verification unavailable' : trusted ? 'Website and seller evidence verified for this evaluation' : 'Verification failed';
 }
 
 function confirmed(p: Proposal) {
@@ -121,7 +123,9 @@ export function Review({ task, run, back, edit }: { task: Mandate; run: RunResul
           </dl>
           <h3>{decisions[chosen.decision]}</h3>
           {chosen.reasons.map((r,i) => <p key={i}>{r.message}</p>)}
-          {eligible && <p>The seller passed verification and the item fits your budget and product rules.</p>}
+          {eligible && <p>{chosen.product_id.startsWith('demo-')
+            ? 'Protected mandate checks passed against the controlled demonstration registry. This does not establish independent real-world merchant verification.'
+            : 'Protected mandate checks passed against the available website and seller evidence.'}</p>}
           {eligible ? <Approval proposal={p} /> : <p>Approval unavailable. Check the mandate and product details again.</p>}
           {(!eligible || !confirmed(p)) && <Button disabled>Payment unavailable</Button>}
         </> : <p>No protected proposal available. Review the listings or adjust your mandate.</p>}

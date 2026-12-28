@@ -30,7 +30,7 @@ function MerchantChoices({ task }: { task: Mandate }) {
   </details>;
 }
 
-function Editor({ task, save, cancel }: { task?: Mandate; save: (data: FormData) => void; cancel: () => void }) {
+function Editor({ task, initial, save, cancel }: { task?: Mandate; initial?: { category: string; query: string; budget: number; comparator: 'LT' | 'LTE'; scope: 'item' | 'total'; unsupported: string[] }; save: (data: FormData) => void; cancel: () => void }) {
   const expiry = task && new Date(task.expires_at);
   const local = expiry && new Date(expiry.getTime() - expiry.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   return <form className="stack" onSubmit={e => {
@@ -41,20 +41,26 @@ function Editor({ task, save, cancel }: { task?: Mandate; save: (data: FormData)
   }}>
     <h2>{task ? 'Edit mandate' : 'New mandate'}</h2>
     <label>Product and requirements<input className="form-control" required name="query" maxLength={300}
-      defaultValue={task?.item_query ?? ''} placeholder="Wireless mouse with a quiet click" /></label>
+      defaultValue={task?.item_query ?? initial?.query ?? ''} placeholder="Wireless mouse with a quiet click" /></label>
     <small>Search terms guide product selection. Brand preferences and exclusions are available in Shop only.</small>
     <div className="pair">
-      <label>Category<select className="form-control" name="category" required defaultValue={task?.item_category || ''}>
+      <label>Category<select className="form-control" name="category" required defaultValue={task?.item_category || initial?.category || ''}>
         <option value="">Select category</option>{categories.map(c => <option key={c} value={c}>{c[0].toUpperCase() + c.slice(1)}</option>)}
       </select></label>
-      {task?.total_spend_comparator !== null && <label>{task?.total_spend_comparator === 'LT' ? 'Total under' : 'Budget'} (USD)
-        <input {...amount} name="budget" defaultValue={task && task.max_total_cents / 100} /></label>}
+      {((!task && initial?.scope !== 'item') || (task && task.total_spend_comparator !== null)) && <label>{task?.total_spend_comparator === 'LT' || (!task && initial?.scope === 'total' && initial.comparator === 'LT') ? 'Total under' : task || initial?.scope === 'total' ? 'Total up to' : 'Budget'} (USD)
+        <input {...amount} name="budget" defaultValue={task ? task.max_total_cents / 100 : initial?.budget ?? 100} /></label>}
+      {!task && initial?.scope === 'item' && <label>{initial.comparator === 'LT' ? 'Each under' : 'Each up to'} (USD)
+        <input {...amount} name="unit" defaultValue={initial.budget} /></label>}
       {task && <>
         {task.item_price_comparator !== null && <label>{task.item_price_comparator === 'LT' ? 'Each under' : 'Per item'} (USD)
           <input {...amount} name="unit" defaultValue={task.max_unit_price_cents / 100} /></label>}
         <label>Maximum quantity<input {...amount} name="qty" defaultValue={task.quantity_max} step={1} min={1} max={100} /></label>
       </>}
     </div>
+    {!task && !!initial?.unsupported.length && <fieldset className="stack mandate-unsupported"><legend>Review unsupported discovery constraints</legend>
+      <p>The mandate cannot enforce these discovery constraints: {initial.unsupported.join('; ')}. Review them explicitly before creating the mandate.</p>
+      <label className="tick"><input type="checkbox" name="unsupportedReviewed" required />I reviewed these constraints and understand they will not be enforced.</label>
+    </fieldset>}
     {task ? <>
       <label>Expires (local time)<input type="datetime-local" name="expiry" required className="form-control" defaultValue={local} /></label>
       <Restrictions task={task} />
@@ -67,6 +73,15 @@ function Editor({ task, save, cancel }: { task?: Mandate; save: (data: FormData)
 }
 
 export default function ConsolePage() {
+  const route = new URLSearchParams(location.hash.split('?')[1]);
+  const initial = route.get('new') === '1' ? {
+    category: categories.includes(route.get('category') ?? '') ? route.get('category')! : '',
+    query: route.get('query') ?? '',
+    budget: Number.isFinite(Number(route.get('budget'))) && Number(route.get('budget')) > 0 ? Number(route.get('budget')) : 100,
+    comparator: route.get('comparator') === 'LT' ? 'LT' as const : 'LTE' as const,
+    scope: route.get('scope') === 'item' ? 'item' as const : 'total' as const,
+    unsupported: (route.get('unsupported') ?? '').split('; ').filter(Boolean),
+  } : undefined;
   const [tasks, setTasks] = useState<Mandate[]>([]);
   const [selected, choose] = useState<Mandate>();
   const [editing, edit] = useState(false);
@@ -100,6 +115,8 @@ export default function ConsolePage() {
           wait('Checking listings…');
           return api.runAgent(requested.mandate_id, 'protected').then(result => { if (!ignore) setRun(result); });
         }
+      } else if (initial) {
+        setTasks(list); show(); edit(true);
       } else {
         setTasks(list); show(list[0]);
       }
@@ -113,7 +130,11 @@ export default function ConsolePage() {
       if (!query) throw Error('Enter a product.');
       const budget = Number(data.get('budget'));
       if (!selected) {
-        const result = await api.createTask(category + ': ' + query + '. Maximum $' + budget.toFixed(2));
+        if (initial?.unsupported.length && !data.has('unsupportedReviewed')) throw Error('Review the unsupported discovery constraints before creating this mandate.');
+        const comparator = initial?.comparator === 'LT' ? 'under' : 'up to';
+        const scope = initial?.scope === 'item' ? 'per item' : 'total';
+        const limit = Number(data.get(initial?.scope === 'item' ? 'unit' : 'budget'));
+        const result = await api.createTask(category + ': ' + query + '. ' + comparator + ' $' + limit.toFixed(2) + ' ' + scope);
         update(result.mandate);
         const changed = result.mandate.max_total_cents !== Math.round(budget * 100) || result.mandate.item_category !== category;
         notify([...(changed ? ['The saved budget or category differs from your request. Review and edit before proceeding.'] : []),
@@ -139,7 +160,7 @@ export default function ConsolePage() {
     {busy && <p role="status">{busy}</p>}
     <fieldset disabled={!!busy} className="split">
       <div>
-        <h2>Shopping requests</h2>
+      <h2>Shopping requests</h2>
         {!tasks.length && !busy && !error && <p>No active mandates. Create one or reopen a request from Activity.</p>}
         {tasks.map(t => <button key={t.mandate_id} className="pick" aria-pressed={selected === t} onClick={() => {
           if (t.status === 'active' && current(t)) location.hash = '#/console?id=' + encodeURIComponent(t.mandate_id) + '&view=products';
@@ -153,7 +174,7 @@ export default function ConsolePage() {
       <div>
         {error && <p role="alert">{error} <button onClick={() => location.reload()}>Reload</button></p>}
         {message && <p role="status">{message}</p>}
-        {editing ? <Editor task={selected} save={save} cancel={() => show(selected || tasks[0])} /> : selected && <>
+        {editing ? <Editor task={selected} initial={initial} save={save} cancel={() => show(selected || tasks[0])} /> : selected && <>
           <div className="heading"><h2>{selected.item_query || selected.item_category}</h2>
             {selected.status !== 'revoked' && <button onClick={() => edit(true)}>Edit</button>}</div>
           <p>{status(selected)} · Purchase approval required</p>

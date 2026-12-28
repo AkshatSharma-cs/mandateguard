@@ -69,6 +69,8 @@
 .shop-context h2, .shop-group h2 { font-size: 26px; line-height: 1.2; font-weight: 500; letter-spacing: -.02em; }
 .shop-context p, .shop-warning, .shop-group h2 span, .shop-item { color: var(--color-ink-2); font-size: 15px; line-height: 1.5; }
 .shop-warning { margin-top: 5px; max-width: none; }
+.shop-demo-disclosure { margin: 12px 0; color: var(--color-review-fg); font-size: 14px; }
+.shop-mandate-action { align-self: flex-start; margin-top: 8px; }
 .shop-group { margin-top: 32px; }
 .shop-group h2 { margin-bottom: 16px; font-size: 22px; }
 .shop-group h2 span { font-weight: 400; }
@@ -84,7 +86,7 @@
 .shop-rating { gap: 5px; font-size: 14px; }
 .shop-rating svg { color: var(--color-review-fg); }
 .shop-item h3 { font-size: 20px; font-weight: 500; line-height: 1.25; color: var(--color-ink); }
-.shop-price { margin-top: auto; padding-top: 10px; gap: 6px; font-size: 14px; }
+.shop-price { padding-top: 3px; gap: 6px; font-size: 14px; }
 .shop-price strong { color: var(--color-ink); font-weight: 600; font-size: 24px; }
 .shop-price span { margin-left: auto; }
 .shop-shipping { display: flex; gap: 8px; font-size: 14px; }
