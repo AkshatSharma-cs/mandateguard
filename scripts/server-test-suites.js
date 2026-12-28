@@ -8,7 +8,7 @@ const directory = resolve(root, 'server/test');
 export const suites = {
   offline: [
     'approval-snapshot.unit.test.js', 'audit-verify.unit.test.js', 'checkout-boundary.unit.test.js', 'discovery-api.test.js',
-    'ranking.test.js', 'demo-discovery.test.js',
+    'ranking.test.js', 'demo-discovery.test.js', 'batch3-corrections.test.js',
     'evidence-freshness.test.js', 'evidence-runtime.unit.test.js', 'extractor.test.js', 'llm-adapters.test.js',
     'llm-reliability.test.js', 'mandate-price-semantics.test.js', 'mandateParser.test.js', 'money.test.js',
     'openapi.test.js', 'payments.route.test.js', 'paypal-simulation.test.js', 'paypal-sandbox-config.test.js', 'policy.test.js',
