@@ -57,14 +57,14 @@ async (page, screenshots) => {
     await field.waitFor();
     await field.fill('keyboard');
     expect(!requests.length, 'no autosearch');
-    for (const name of ['Mechanical keyboard under $50', 'USB headset under $30', 'Wireless mouse under $20']) {
+    for (const name of ['Mechanical keyboard under $50', 'USB-C headphones under $30', 'Wireless mouse under $20']) {
         await page.getByRole('button', { name }).press('Enter');
         await page.locator('article').first().waitFor();
         expect(requests.at(-1)[0] === name, name);
         await page.getByLabel('Clear search').click();
     }
     await submit('slow');
-    await page.getByText('Searching Shopify…').waitFor();
+    await page.getByText('Searching products…').waitFor();
     await submit('second');
     await page.locator('article').first().waitFor();
     await page.waitForTimeout(1100); // Beyond the delayed fixture response.

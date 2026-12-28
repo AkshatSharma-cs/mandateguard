@@ -229,3 +229,30 @@ test('Shopify preserves scoped dimensions, connectivity and clock provenance ind
   assert.equal(row.discovery_provenance.variant_specifications.observed_at, null);
   assert.equal(row.discovery_provenance.features.status, 'inferred');
 });
+
+// Batch 3: public preview combines live providers, never the internal curated catalogue.
+test('multi-provider preview preserves valid Channel3 offers when Shopify fails, without synthetic fallback', async () => {
+  const discovery = createDiscovery({ settings: { ...settings, SHOPIFY_DISCOVERY_ENABLED: true,
+    CHANNEL3_API_KEY: 'fixture', CHANNEL3_API_URL: 'https://channel3.example.com' }, merchants: () => [],
+    catalogueProducts: () => { throw Error('Public search must not read curated products'); },
+    fetchImpl: async url => {
+      if (url.includes('shopify')) throw Error('Unavailable');
+      return Response.json({ products: [{ id: 'c3', title: 'Wireless mouse', brand: 'Logitech',
+        specifications: { connectivity: 'Bluetooth' }, images: [{ url: 'https://cdn.example.com/mouse.jpg' }],
+        offers: [{ url: 'https://retailer.example.com/mouse', variant_id: 'black', availability: 'in stock',
+          merchant: { name: 'Retailer' }, price: { price: 19.99, currency: 'USD' } }] }] });
+    } });
+  const products = await discovery.searchProducts('Wireless mouse under $20', cap);
+  assert.equal(products.length, 1);
+  assert.equal(products[0].source, 'channel3');
+  assert.equal(products[0].price_cents, 1999);
+  assert.equal(products[0].seller.verified, false);
+  assert.equal(products[0].discovery_provenance.seller.status, 'unknown');
+  assert.equal(products[0].image_url, 'https://cdn.example.com/mouse.jpg');
+  assert.equal(products.providerWarnings[0].code, 'PROVIDER_PARTIAL_FAILURE');
+});
+test('all live providers disabled never returns curated offers', async () => {
+  const discovery = createDiscovery({ settings: { ...settings, SHOPIFY_DISCOVERY_ENABLED: false, CHANNEL3_API_KEY: '' },
+    fetchImpl: () => { throw Error('No request expected'); } });
+  assert.deepEqual(await discovery.searchProducts('mouse', cap), []);
+});

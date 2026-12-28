@@ -31,8 +31,8 @@ const reasons: Record<string, string> = {
 };
 
 const limitations: Record<string, string> = {
-  SELLER_NOT_VERIFIED: 'No independent real-world merchant verification is claimed for this controlled demonstration.',
-  PROVIDER_REPORTED_EVIDENCE: 'Listing details come from Shopify.',
+  SELLER_NOT_VERIFIED: 'Merchant verification pending. Discovery is not purchase authorization.',
+  PROVIDER_REPORTED_EVIDENCE: 'Listing details are provider-reported, not independently verified.',
   OBSERVATION_TIME_UNKNOWN: 'The last listing update is unknown.',
   CONDITION_INFERRED: 'Item condition was inferred from the listing.',
   CONDITION_UNKNOWN: 'Item condition is unknown.',
@@ -153,12 +153,12 @@ function Compare({ items }: { items: PresentedOffer[] }) {
   </section>;
 }
 
-function Offer({ item, open, recommended, selected, toggle, createMandate }: { selected: PresentedOffer[]; toggle: () => void; item: PresentedOffer; open: OpenOffer; recommended: boolean; createMandate: (item: PresentedOffer) => void }) {
+function Offer({ item, open, recommended, selected, toggle, createMandate }: { selected: PresentedOffer[]; toggle: () => void; item: PresentedOffer; open: OpenOffer; recommended: boolean; createMandate?: (item: PresentedOffer) => void }) {
   const variant = variantSpecs(item).slice(0, 2).map(([name, value]) => readable(name) + ': ' + value).join(' · ');
   return <article className="shop-item">
     <button type="button" className="shop-image" aria-haspopup="dialog" aria-label={'View details for ' + item.title}
       onClick={event => open(item, event.currentTarget)}><Photo item={item} /></button>
-    <div className="shop-meta"><span>{item.seller.name || item.retailer.domain}</span><Rating rating={item.rating} /></div>
+    <div className="shop-meta"><span>{item.retailer.domain}{item.seller.name && item.seller.name !== item.retailer.domain && ' · ' + item.seller.name}</span><Rating rating={item.rating} /></div>
     <h3><button type="button" aria-haspopup="dialog" onClick={event => open(item, event.currentTarget)}>{item.title}</button></h3>
     {variant && <p>{variant}</p>}
     {item.policy && <div className="shop-policy"><strong>{item.policy.label}</strong>{item.policy.messages.map((message, index) => <p key={index}>{message}</p>)}</div>}
@@ -170,6 +170,7 @@ function Offer({ item, open, recommended, selected, toggle, createMandate }: { s
         <ul>{[...item.ranking.reasons, ...item.ranking.tradeoffs].map(line => <li key={line}>{line}</li>)}</ul>
       </details>
     </div>}
+    {item.evidence_limitations?.includes('SELLER_NOT_VERIFIED') && <p className="shop-reason">Merchant verification pending</p>}
     <OpenQuestions item={item} />
     <div className="shop-price"><strong>{price(item.price_cents, item.currency)}</strong><span>{stock[item.availability]}</span></div>
     <div className="shop-shipping">
@@ -177,13 +178,13 @@ function Offer({ item, open, recommended, selected, toggle, createMandate }: { s
       <span>{item.policy?.controlled ? 'Shipping $0 · tax $0 · no goods shipped' : item.shipping_estimates.length ? shipping(item.shipping_estimates[0], item.price_cents) : 'Shipping estimate unavailable'}</span>
     </div>
     <RetailerLink item={item} />
-    {item.policy?.controlled && <button className="button button-outline button-sm shop-mandate-action" type="button" onClick={() => createMandate(item)}>Create mandate</button>}
-    <label className="tick"><input type="checkbox" checked={selected.includes(item)} onChange={toggle}
-      disabled={selected.length === 3 && !selected.includes(item)} />Compare<span className="visually-hidden"> {item.title}</span></label>
+    {createMandate && <button className="button button-outline button-sm shop-mandate-action" type="button" onClick={() => createMandate(item)}>Create mandate</button>}
+    <label className="tick"><input type="checkbox" checked={selected.some(value => value.offer_id === item.offer_id)} onChange={toggle}
+      disabled={selected.length === 3 && !selected.some(value => value.offer_id === item.offer_id)} />Compare<span className="visually-hidden"> {item.title}</span></label>
   </article>;
 }
 
-function Details({ item, createMandate }: { item: PresentedOffer; createMandate: (item: PresentedOffer) => void }) {
+function Details({ item, createMandate }: { item: PresentedOffer; createMandate?: (item: PresentedOffer) => void }) {
   const { rating, shipping_estimates: estimates } = item;
   const notes = (item.evidence_limitations ?? []).map(code => limitations[code]).filter(Boolean);
   const specs = Object.entries({ ...(item.brand && { brand: item.brand }),
@@ -207,7 +208,7 @@ function Details({ item, createMandate }: { item: PresentedOffer; createMandate:
         ' · ' + rating.count.toLocaleString('en-US') + (rating.count === 1 ? ' review' : ' reviews')}
         {rating.scope === 'product' && ' · Overall product'}</p>}
       <RetailerLink item={item} />
-      {item.policy?.controlled && <button className="button button-primary shop-mandate-action" type="button" onClick={() => createMandate(item)}>Create mandate</button>}
+      {createMandate && <button className="button button-primary shop-mandate-action" type="button" onClick={() => createMandate(item)}>Create mandate</button>}
       <OpenQuestions item={item} />
       {variant.length > 0 && <DetailFields title="Variant details" fields={variant} />}
       {!!item.options?.length && <DetailFields title="Inferred options" fields={item.options.map(o => [o.name, o.label])} />}
@@ -239,7 +240,7 @@ function constraintLabel({ field, value, operator, unit }: DiscoveryConstraint) 
   return comparison + ' ' + amount + scope;
 }
 
-export function Results({ data, draft, defaultCatalogue = false, createMandate = () => {} }: { data: PresentedResults; draft: string; defaultCatalogue?: boolean; createMandate?: (item: PresentedOffer) => void }) {
+export function Results({ data, draft, defaultCatalogue = false, createMandate }: { data: PresentedResults; draft: string; defaultCatalogue?: boolean; createMandate?: (item: PresentedOffer) => void }) {
   const [selected, select] = useState<PresentedOffer[]>([]);
   const [comparing, compare] = useState(false);
   const bar = useRef<HTMLDivElement>(null);
@@ -265,7 +266,7 @@ export function Results({ data, draft, defaultCatalogue = false, createMandate =
   };
   const grid = (offers: PresentedOffer[]) => <div className="shop-grid">{offers.map(offer =>
     <Offer key={JSON.stringify([offer.product_id, offer.variant_id, offer.offer_id, offer.image_url])} item={offer} open={open} selected={selected} createMandate={createMandate}
-      toggle={() => select(list => list.includes(offer) ? list.filter(x => x !== offer) : [...list, offer].slice(0, 3))}
+      toggle={() => select(list => list.some(value => value.offer_id === offer.offer_id) ? list.filter(x => x.offer_id !== offer.offer_id) : [...list, offer].slice(0, 3))}
       recommended={offer.outcome === 'MATCH' && offer.offer_id === data.recommended_offer_id} />)}
   </div>;
 
@@ -275,7 +276,7 @@ export function Results({ data, draft, defaultCatalogue = false, createMandate =
       {!defaultCatalogue && draft.trim() !== query && <p>For “{query}”</p>}
       <p>{constraints}</p>
       {data.warnings.map(({ code, message }) => <p key={code} className="shop-warning">
-        {code === 'BOUNDED_PROVIDER_SAMPLE' ? 'Selected listings from Shopify. Check final price and shipping at the retailer.'
+        {code === 'BOUNDED_PROVIDER_SAMPLE' ? 'Selected live listings. Check final price and shipping at the retailer.'
           : code === 'DISPLAY_LIMIT' ? 'Showing part of the selection. Try a more specific search.' : message}
       </p>)}
     </section>

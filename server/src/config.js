@@ -2,6 +2,7 @@
 import 'dotenv/config';
 import { checkOrigin } from './paypal/sandbox.js';
 import { z } from 'zod';
+import { defaultRetailers, parseRetailers } from './catalogue/retailers.js';
 import { shopifyProfile } from './catalogue/providers/shopify.js';
 
 const schema = z.object({
@@ -31,8 +32,11 @@ const schema = z.object({
   APP_BASE_URL: z.string().url().default(process.env.RENDER_EXTERNAL_URL ?? 'http://localhost:3000'),
   CHANNEL3_API_KEY: z.string().default(''),
   CHANNEL3_API_URL: z.string().url().default('https://api.trychannel3.com'),
+  CHANNEL3_DISCOVERY_RETAILERS: z.string().default(defaultRetailers).transform(parseRetailers),
   CHANNEL3_REGION: z.string().min(2).max(8).default('US'),
   SHOPIFY_DISCOVERY_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  SHOPIFY_CLIENT_ID: z.string().trim().default(''),
+  SHOPIFY_CLIENT_SECRET: z.string().default(''),
   SHOPIFY_UCP_PROFILE_URL: z.string().trim().optional(),
   SHOPIFY_ENRICHMENT_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   SHOPIFY_DETAIL_LIMIT: z.coerce.number().int().min(0).max(3).default(3),

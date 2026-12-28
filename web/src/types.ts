@@ -70,6 +70,7 @@ type Exclusion = Connectivity | KeyboardType | 'accessories' | 'bundles' | 'refu
 type Market = { country: 'US'; currency: 'USD' };
 
 export interface DiscoveryRequest {
+  retailers?: string[];
   query: string;
   market?: Market;
   limit?: number;
@@ -138,6 +139,7 @@ export interface DiscoveryConstraint {
 }
 
 export interface DiscoveryResponse extends DiscoveryOnly {
+  retailers?: { available: string[]; selected: string[] };
   recommended_offer_id?: string | null;
   ranking_mode?: 'best_match' | 'best_value' | 'cheapest' | 'highest_rated' | 'review_popularity';
   intent?: {
@@ -154,7 +156,7 @@ export interface DiscoveryResponse extends DiscoveryOnly {
     attributes: { connectivity: Connectivity[]; keyboard_type: KeyboardType | null };
     exclude: Exclusion[];
   };
-  provider: { name: 'shopify' | 'demo'; status: 'available' | 'disabled' | 'rate_limited' | 'unavailable' };
+  provider: { name: 'shopify' | 'demo' | 'live'; status: 'available' | 'disabled' | 'rate_limited' | 'unavailable' };
   warnings: { code: string; message: string }[];
   counts: { candidates: number; match: number; needs_evidence: number; reject: number; shown: number };
   limits: { retrieval: number; display: number };

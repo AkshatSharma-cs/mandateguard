@@ -218,7 +218,7 @@ test('the D1 adapter enforces strict or inclusive item prices, USD and sale-read
       } } });
     },
   });
-  const post = await testRouter(t, { search: discovery.searchProducts });
+  const post = await testRouter(t, { search: discovery.searchProducts, settings: { CHANNEL3_DISCOVERY_RETAILERS: ['example.com'] } });
   const strict = await (await post({ query: 'Wireless mouse below $20' })).json();
   const inclusive = await (await post({ query: 'Wireless mouse up to $20' })).json();
   assert.equal(strict.counts.candidates, 0);
@@ -618,4 +618,60 @@ test('D6.1 shipping changes ranking without changing mandatory price evidence', 
   assert.equal(payable.counts.match, 0);
   assert.equal(payable.counts.needs_evidence, 3);
   assert.equal(payable.recommended_offer_id, null);
+});
+
+test('retailer restrictions reject unsupported domains and return scoped empty results without broadening', async t => {
+  let calls = 0;
+  const post = await testRouter(t, {
+    settings: { CHANNEL3_DISCOVERY_RETAILERS: ['amazon.com', 'target.com'] },
+    search: async (_, options) => {
+      calls++;
+      assert.deepEqual(options.allowed_domains, ['amazon.com', 'target.com']);
+      return normalize(cluster('Wireless mouse'));
+    },
+  });
+  assert.equal((await post({ query: 'mouse', retailers: ['unknown.com'] })).status, 400);
+  assert.equal(calls, 0);
+  const response = await post({ query: 'mouse', retailers: ['target.com', 'amazon.com', 'amazon.com'] });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(body.retailers.selected, ['amazon.com', 'target.com']);
+  assert.deepEqual(body.matches, []);
+  assert(body.warnings.some(warning => warning.code === 'NO_SELECTED_RETAILER_OFFERS'));
+  assert.equal(calls, 1);
+});
+
+test('no retailer selection omits website restrictions and displays offers outside the configured choices', async t => {
+  const discovery = createDiscovery({
+    settings: { CHANNEL3_API_KEY: 'fixture', CHANNEL3_API_URL: 'https://offline.invalid', CHANNEL3_REGION: 'US' },
+    merchants: () => [],
+    fetchImpl: async (_, init) => {
+      assert.equal(JSON.parse(init.body).filters?.website_ids, undefined);
+      return Response.json({ products: [{ id: 'other-mouse', title: 'Wireless Mouse', offers: [{
+        domain: 'retailer.example.com', url: 'https://buy.trychannel3.com/fixture',
+        price: { amount: 19.99, currency: 'USD' }, availability: 'InStock',
+      }] }] });
+    },
+  });
+  const post = await testRouter(t, { search: discovery.searchProducts, settings: { CHANNEL3_DISCOVERY_RETAILERS: ['amazon.com'] } });
+  const response = await post({ query: 'Wireless mouse under $20' });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(body.retailers.selected, []);
+  assert.equal(body.matches[0].retailer.domain, 'retailer.example.com');
+  assert.equal(body.matches[0].checkout_eligible, false);
+});
+
+test('Channel3 quota responses remain generic and include retry guidance', async t => {
+  const post = await testRouter(t, { search: async query => {
+    throw Object.assign(new Error('private diagnostics'), {
+      code: query === 'mouse' ? 'CHANNEL3_RATE_LIMIT' : 'CHANNEL3_CREDITS', retryAt: Date.now() + 5000,
+    });
+  } });
+  const limited = await post({ query: 'mouse' });
+  assert.equal(limited.status, 429);
+  assert(Number(limited.headers.get('retry-after')) > 0);
+  const credits = await post({ query: 'keyboard' });
+  assert.equal(credits.status, 503);
+  assert((await credits.json()).warnings.some(warning => warning.code === 'DISCOVERY_CREDIT_LIMIT'));
 });

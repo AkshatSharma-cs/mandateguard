@@ -1,5 +1,7 @@
 import { normalizeShopifyOffers, publicHttpsUrl } from '../normalize.js';
 
+import { createShopifyAuth } from './shopify-auth.js';
+
 const endpoint = 'https://catalog.shopify.com/api/ucp/mcp';
 const sampleProfile = 'https://shopify.dev/ucp/agent-profiles/examples/2026-08-25/valid-with-capabilities.json';
 
@@ -30,6 +32,7 @@ function retryDelay(header, now) {
 
 export function createShopifySearch({ fetchImpl, settings, timeoutMs = 8000, clock = Date.now }) {
   let retryAt = 0;
+  const auth = createShopifyAuth({ fetchImpl, settings, timeoutMs, clock });
   return async function searchShopify(query, { limit = 10, signal, allowedDomains = [],
     maxPriceCents = null, priceComparator = 'LTE', variantId = null } = {}) {
     signal?.throwIfAborted();
@@ -63,13 +66,20 @@ export function createShopifySearch({ fetchImpl, settings, timeoutMs = 8000, clo
     const timeout = AbortSignal.timeout(timeoutMs);
     const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
-      const response = await fetchImpl(endpoint, {
+      let bearer = await auth.token(requestSignal);
+      const request = () => fetchImpl(endpoint, {
         method: 'POST', redirect: 'error', signal: requestSignal,
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        headers: { 'content-type': 'application/json', accept: 'application/json', ...(bearer ? { authorization: 'Bearer ' + bearer } : {}) },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
           params: { name: exactId ? 'get_product' : 'search_catalog',
             arguments: { meta: { 'ucp-agent': { profile } }, catalog } } }),
       });
+      let response = await request();
+      if (response.status === 401 && bearer) {
+        bearer = await auth.token(requestSignal, bearer);
+        requestSignal.throwIfAborted();
+        response = await request();
+      }
       requestSignal.throwIfAborted();
       if (response.status === 429) {
         const receivedAt = clock();
