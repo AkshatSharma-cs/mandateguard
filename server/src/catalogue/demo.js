@@ -4,11 +4,41 @@ import { sanitize } from '../llm/sanitize.js';
 
 export const demoMerchant = { merchant_id: 'demo:store', name: 'MandateGuard Demo Store (Sandbox only)' };
 
+function protectedAttributes(specifications = {}) {
+  const connection = typeof specifications.connectivity === 'string' ? specifications.connectivity.trim().toLowerCase() : '';
+  const construction = typeof specifications.construction === 'string' ? specifications.construction.trim().toLowerCase() : '';
+  const switchType = typeof specifications.switch_type === 'string' ? specifications.switch_type.trim().toLowerCase() : '';
+  const attributes = {};
+  if (specifications.wireless === true || /^(?:bluetooth|wi-?fi|2\.4\s*ghz(?: wireless)?|wireless)$/.test(connection)) attributes.wireless = true;
+  else if (specifications.wireless === false || /^(?:usb(?:-?[ac])?|wired|hdmi|displayport|ethernet)$/.test(connection)) attributes.wireless = false;
+  if (construction === 'mechanical' || String(specifications.keyboard_type ?? '').toLowerCase() === 'mechanical') attributes.mechanical = true;
+  else if (construction === 'membrane' || String(specifications.keyboard_type ?? '').toLowerCase() === 'membrane') attributes.mechanical = false;
+  if (/^red(?:\s|$)/.test(switchType)) attributes.red_switch = true;
+  else if (switchType) attributes.red_switch = false;
+  if (typeof specifications.refresh_rate === 'number' && Number.isFinite(specifications.refresh_rate)) {
+    attributes.refresh_144hz = specifications.refresh_rate === 144;
+  }
+  return attributes;
+}
+
+export function hasSpecificationConflict(specifications = {}) {
+  const connection = typeof specifications.connectivity === 'string' ? specifications.connectivity.trim().toLowerCase() : '';
+  const explicitWireless = typeof specifications.wireless === 'boolean' ? specifications.wireless : null;
+  const connectionWireless = /^(?:bluetooth|wi-?fi|2\.4\s*ghz(?: wireless)?|wireless)$/.test(connection);
+  const connectionWired = /^(?:usb(?:-?[ac])?|wired|hdmi|displayport|ethernet)$/.test(connection);
+  const construction = String(specifications.construction ?? '').trim().toLowerCase();
+  const keyboardType = String(specifications.keyboard_type ?? '').trim().toLowerCase();
+  return Boolean((explicitWireless !== null && ((connectionWireless && !explicitWireless) || (connectionWired && explicitWireless)))
+    || (construction && keyboardType && ['mechanical', 'membrane'].includes(construction)
+      && ['mechanical', 'membrane'].includes(keyboardType) && construction !== keyboardType));
+}
+
 // A new read is an observation. Rechecking a proposal never moves its observation time.
 export function inventory() {
   return JSON.parse(readFileSync(new URL('./demo-inventory.json', import.meta.url), 'utf8')).map(row => {
     const product_id = 'demo-' + row.category;
-    return { ...row, shipping_cents: 0, tax_cents: 0, product_id, listing_id: product_id, source: 'curated', provider: 'mg_demo',
+    return { ...row, attributes: protectedAttributes(row.specifications), trust_evidence_conflict: hasSpecificationConflict(row.specifications),
+      shipping_cents: 0, tax_cents: 0, product_id, listing_id: product_id, source: 'curated', provider: 'mg_demo',
       merchant_id: demoMerchant.merchant_id, merchant_name: demoMerchant.name, provider_seller_id: 'controlled-store',
       title: 'Demo · ' + row.title, description: row.title + ' (' + row.variant_id + '). Sandbox only.',
       availability: row.in_stock === true ? 'in stock' : 'out of stock', first_party: true, is_bundle: false, currency: 'USD',

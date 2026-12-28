@@ -4,6 +4,7 @@ import { fingerprint } from '../payments/evidence.js';
 // server/src/routes/v1.js
 import { Router } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
+import config from '../config.js';
 import { z } from 'zod';
 import { asyncHandler } from './mandates.js';
 import { db as defaultDb, getMandate as defaultGetMandate, getProposal as defaultGetProposal, getEvaluation as defaultGetEvaluation,
@@ -211,7 +212,9 @@ router.post('/mandates', asyncHandler(async (req, res) => {
     };
     if (parsed.data.instruction) {
       if (modelParsed.deterministic_fallback) {
-        parseNotes.push('The language model was unavailable. Task details were read from your explicit wording; review the limits before confirming.');
+        parseNotes.push(config.LLM_MODE === 'replay'
+          ? 'Replay mode is active. Deterministic parsing read the request details from your explicit wording; review and edit them before confirming.'
+          : 'Live model parsing was unavailable. Deterministic parsing read the request details from your explicit wording; review and edit them before confirming.');
       }
       const checked = crossCheckInstructionAmount(parsed.data.instruction,
         { max_total: modelParsed.max_total ?? '0.00' },
@@ -385,7 +388,7 @@ router.post('/evaluate', asyncHandler(async (req, res) => {
       const slug = String(catalogueProduct.merchant_id).toLowerCase().replace(/^m_/, '').replace(/[^a-z0-9-]/g, '') || 'catalogue';
       const domain = String(catalogueProduct.domain ?? `${slug}.localhost`).toLowerCase();
       trustedProduct = await observe({ ...catalogueProduct, source: 'curated', domain,
-        url: catalogueProduct.provider === 'mg_demo' ? catalogueProduct.url : demoProductUrl(catalogueProduct),
+        url: catalogueProduct.provider === 'mg_demo' || catalogueProduct.url ? catalogueProduct.url : demoProductUrl(catalogueProduct),
         first_party: true, availability: catalogueProduct.availability ?? 'in stock',
         merchant_name: merchant?.name ?? catalogueProduct.merchant_id }, resolveOffer, database);
       inputObservation = { observation_id: trustedProduct.product_id, url: trustedProduct.url, domain,

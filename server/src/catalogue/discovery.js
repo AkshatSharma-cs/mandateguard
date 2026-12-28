@@ -177,7 +177,8 @@ export function createDiscovery({ fetchImpl = (...args) => fetch(...args), setti
     return diverse(reranked, safeLimit).map((product) => ({ ...product, discovery_provider: provider }));
   }
   function getDiscoveryStatus() {
-    return { provider: lastProvider, demo_listings: settings.INCLUDE_DEMO_LISTINGS, region: settings.CHANNEL3_REGION };
+    return { provider: lastProvider, shopify_enabled: settings.SHOPIFY_DISCOVERY_ENABLED === true,
+      demo_listings: settings.INCLUDE_DEMO_LISTINGS === true, region: settings.CHANNEL3_REGION };
   }
   return Object.freeze({ searchProducts, getDiscoveryStatus });
 }

@@ -49,6 +49,10 @@ export async function resolveOffer(input, executor = db, saved) {
   const at = Date.now();
   if (Date.parse(observed_at) > at || at - Date.parse(observed_at) >= 15 * 60_000
     || row.website_review_at.getTime() <= at || row.seller_review_at.getTime() <= at) return null;
+  if (demo) {
+    const enrolledInventoryHash = sha256Hex(JSON.stringify(inventory()));
+    if (row.website_hash !== enrolledInventoryHash || row.seller_hash !== enrolledInventoryHash) return null;
+  }
   if (demo && (row.seller_id !== 'demo:store' || row.listing_type !== 'direct_retailer')) return null;
   if (product.seller_id != null && product.seller_id !== row.seller_id) return null;
   const { website_registry_key, website_registry_version, seller_registry_key, seller_registry_version,

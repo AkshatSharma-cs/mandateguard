@@ -620,6 +620,7 @@ export function evaluate(args = {}) {
       resolved.push({ item, product: null });
       continue;
     }
+    if (product.trust_evidence_conflict === true) block('EVIDENCE_CONFLICT', 'Trusted product specifications conflict');
     resolved.push({ item, product });
     const trust = validateTrust(args, proposal, item, product, instant);
     trustDecisions.push(trust.record);
