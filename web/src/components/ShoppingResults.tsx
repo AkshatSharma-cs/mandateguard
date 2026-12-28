@@ -153,7 +153,7 @@ function Compare({ items }: { items: PresentedOffer[] }) {
   </section>;
 }
 
-function Offer({ item, open, recommended, selected, toggle, createMandate }: { selected: PresentedOffer[]; toggle: () => void; item: PresentedOffer; open: OpenOffer; recommended: boolean; createMandate?: (item: PresentedOffer) => void }) {
+function Offer({ decisionAction, item, open, recommended, selected, toggle, createMandate }: { decisionAction?: {label:string;show:()=>void}; selected: PresentedOffer[]; toggle: () => void; item: PresentedOffer; open: OpenOffer; recommended: boolean; createMandate?: (item: PresentedOffer) => void }) {
   const variant = variantSpecs(item).slice(0, 2).map(([name, value]) => readable(name) + ': ' + value).join(' · ');
   return <article className="shop-item">
     <button type="button" className="shop-image" aria-haspopup="dialog" aria-label={'View details for ' + item.title}
@@ -179,6 +179,7 @@ function Offer({ item, open, recommended, selected, toggle, createMandate }: { s
     </div>
     <RetailerLink item={item} />
     {createMandate && <button className="button button-outline button-sm shop-mandate-action" type="button" onClick={() => createMandate(item)}>Create mandate</button>}
+    {decisionAction && <button type="button" className="mbtn" onClick={decisionAction.show}>{decisionAction.label}</button>}
     <label className="tick"><input type="checkbox" checked={selected.some(value => value.offer_id === item.offer_id)} onChange={toggle}
       disabled={selected.length === 3 && !selected.some(value => value.offer_id === item.offer_id)} />Compare<span className="visually-hidden"> {item.title}</span></label>
   </article>;
@@ -240,7 +241,7 @@ function constraintLabel({ field, value, operator, unit }: DiscoveryConstraint) 
   return comparison + ' ' + amount + scope;
 }
 
-export function Results({ data, draft, defaultCatalogue = false, createMandate }: { data: PresentedResults; draft: string; defaultCatalogue?: boolean; createMandate?: (item: PresentedOffer) => void }) {
+export function Results({ decisionFor, data, draft, defaultCatalogue = false, createMandate }: { decisionFor?: (item:PresentedOffer)=>{label:string;show:()=>void}; data: PresentedResults; draft: string; defaultCatalogue?: boolean; createMandate?: (item: PresentedOffer) => void }) {
   const [selected, select] = useState<PresentedOffer[]>([]);
   const [comparing, compare] = useState(false);
   const bar = useRef<HTMLDivElement>(null);
@@ -265,7 +266,7 @@ export function Results({ data, draft, defaultCatalogue = false, createMandate }
     setItem(offer);
   };
   const grid = (offers: PresentedOffer[]) => <div className="shop-grid">{offers.map(offer =>
-    <Offer key={JSON.stringify([offer.product_id, offer.variant_id, offer.offer_id, offer.image_url])} item={offer} open={open} selected={selected} createMandate={createMandate}
+    <Offer decisionAction={decisionFor?.(offer)} key={JSON.stringify([offer.product_id, offer.variant_id, offer.offer_id, offer.image_url])} item={offer} open={open} selected={selected} createMandate={createMandate}
       toggle={() => select(list => list.some(value => value.offer_id === offer.offer_id) ? list.filter(x => x.offer_id !== offer.offer_id) : [...list, offer].slice(0, 3))}
       recommended={offer.outcome === 'MATCH' && offer.offer_id === data.recommended_offer_id} />)}
   </div>;

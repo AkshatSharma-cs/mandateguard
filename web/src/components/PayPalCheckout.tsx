@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
 import { money } from '../pages/MandateFields';
+import { CreditCard } from 'lucide-react';
+import { Facts } from './Workspace';
 import { Button } from './ui';
 
 const messages: Record<string, string> = {
+  RECONCILIATION_PENDING: 'Reconciliation is pending. Check the existing payment before trying again.',
+  RECONCILIATION_REQUIRED: 'Payment needs reconciliation. Review Activity before continuing.',
+  CANCELLED: 'Buyer approval cancelled.',
+  PROCESSING: 'Payment is processing. Check again for confirmation.',
   READY: 'Approve this proposal before continuing to PayPal.',
   ORDER_PENDING: 'Order confirmation is pending. Check the existing payment before trying again.',
   AWAITING_BUYER: 'Waiting for buyer approval at PayPal.',
@@ -54,10 +60,10 @@ export default function PayPalCheckout({ id, approval, cancelled = false }: {
   let link: URL | undefined;
   try { if (payment?.approve_url) link = new URL(payment.approve_url); } catch { /* unavailable */ }
   return <div className="sandbox-payment">
-    <h3>PayPal Sandbox</h3>
+    <CreditCard aria-hidden="true"/><h3>PayPal Sandbox</h3>
     <p>No real money is transferred. Nothing will be shipped. Transaction and audit records are retained.</p>
     {cancelled && <p>Buyer approval cancelled. You can check the existing order below.</p>}
-    {payment && payment.total != null && <p>{payment.sku} · {payment.variant} · <strong>{money(payment.total)} USD</strong></p>}
+    {payment && payment.total != null && <Facts rows={[['Product',payment.sku || 'Unavailable'],['Variant',payment.variant || 'Unavailable'],['Total',money(payment.total)+' USD']]}/>}
     {error && <p role="alert">{error}</p>}
     <p role="status">{busy || (!state && !error) ? 'Checking payment…' :
       state && !(state === 'READY' && approval) ? messages[state] ?? 'Payment unavailable' : ''}</p>
