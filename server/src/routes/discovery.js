@@ -3,6 +3,7 @@ import { inventory } from '../catalogue/demo.js';
 import { z } from 'zod';
 import config from '../config.js';
 import { searchProducts } from '../catalogue/index.js';
+import { matchesRetailer } from '../catalogue/retailers.js';
 import { enrichShopify } from '../catalogue/enrichment.js';
 import { assessDiscoveryOffer, discoveryConstraints, matchedPreferences } from '../catalogue/filter.js';
 import { rankOffers } from '../catalogue/ranking.js';
@@ -22,6 +23,7 @@ const comparator = z.enum(['LT', 'LTE']);
 const resultLimit = z.number().int().min(1).max(10);
 const requestSchema = z.object({
   query: z.string().trim().min(1).max(300),
+  retailers: z.array(z.string().max(253)).max(30).optional(),
   market: market.default({ country: 'US', currency: 'USD' }),
   max_price_cents: money.max(100_000_000).optional(),
   max_price_comparator: comparator.optional(),
@@ -46,6 +48,7 @@ const shippingOption = z.object({
 });
 const specifications = z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).nullable();
 const publicOffer = z.object({
+  source: z.string().optional(), provenance: z.record(z.string(), z.unknown()).optional(),
   product_id: z.string(), variant_id: z.string(), offer_id: z.string(), title: z.string(),
   brand: z.string().nullable(), category: category.nullable(), image_url: publicLink.nullable(),
   manufacturer: z.string().nullable(), model: z.string().nullable(),
@@ -91,7 +94,7 @@ const responseSchema = z.object({
     exclude: excluded,
   }),
   discovery_only: z.literal(true), checkout_eligible: z.literal(false),
-  provider: z.object({ name: z.literal('shopify'), status: providerStatus }),
+  provider: z.object({ name: z.enum(['shopify', 'live']), status: providerStatus }),
   warnings: z.array(z.object({ code: z.string(), message: z.string() })),
   counts: z.object({ candidates: money, match: money, needs_evidence: money, reject: money, shown: money }),
   limits: z.object({ retrieval: resultLimit, display: resultLimit }),
@@ -123,7 +126,7 @@ function project(candidate, assessment) {
   return {
     ...assessment,
     product_id: product.id, variant_id: variant.id, offer_id: offer.id,
-    title: candidate.title, brand: product.brand, image_url: candidate.image_url,
+    source: candidate.discovery_provider ?? candidate.source ?? 'shopify', provenance: candidate.discovery_provenance, title: candidate.title, brand: product.brand, image_url: candidate.image_url,
     manufacturer: product.manufacturer, model: product.model, options: variant.options,
     specifications: candidate.specifications, product_url: offer.url,
     product_specifications: variant.specifications ? product.specifications : null,
@@ -148,10 +151,10 @@ function project(candidate, assessment) {
 }
 
 const providerWarnings = {
-  available: { code: 'BOUNDED_PROVIDER_SAMPLE', message: 'Results cover one bounded Shopify search.' },
-  disabled: { code: 'DISCOVERY_DISABLED', message: 'Shopify discovery is disabled.' },
+  available: { code: 'BOUNDED_PROVIDER_SAMPLE', message: 'Results cover bounded live provider searches.' },
+  disabled: { code: 'DISCOVERY_DISABLED', message: 'No live discovery provider is configured.' },
   rate_limited: { code: 'PROVIDER_RATE_LIMITED', message: 'Shopify is limiting searches. Try again later.' },
-  unavailable: { code: 'PROVIDER_UNAVAILABLE', message: 'Shopify discovery is temporarily unavailable.' },
+  unavailable: { code: 'PROVIDER_UNAVAILABLE', message: 'Live discovery providers are unavailable. Retry your search.' },
 };
 
 function searchResponse(constraints, candidates, status, demo = false) {
@@ -203,13 +206,18 @@ function searchResponse(constraints, candidates, status, demo = false) {
 }
 
 export function createDiscoveryRouter({ search = searchProducts, rateLimit = consumeRateLimit,
-  isEnabled = () => config.SHOPIFY_DISCOVERY_ENABLED, settings = config } = {}) {
+  settings = config, isEnabled = () => settings.SHOPIFY_DISCOVERY_ENABLED || Boolean(settings.CHANNEL3_API_KEY) } = {}) {
   const router = Router();
   // Mounted under the existing /api session and CSRF middleware.
   router.post('/search', asyncHandler(async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const parsed = requestSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Enter valid discovery search parameters.' } });
+    const availableRetailers = settings.CHANNEL3_DISCOVERY_RETAILERS ?? config.CHANNEL3_DISCOVERY_RETAILERS;
+    const selectedRetailers = [...new Set(parsed.data.retailers ?? [])].sort();
+    if (selectedRetailers.some(domain => !availableRetailers.includes(domain))) {
+      return res.status(400).json({ error: { code: 'UNSUPPORTED_RETAILER', message: 'Select retailers from the available list.' } });
+    }
     let constraints;
     try {
       constraints = discoveryConstraints(parsed.data);
@@ -228,24 +236,38 @@ export function createDiscoveryRouter({ search = searchProducts, rateLimit = con
     res.once('close', cancel);
     try {
       if (res.destroyed) return;
-      const candidates = await search(constraints.provider_query, {
-        discovery_only: true, limit: retrievalLimit, max_price_cents: constraints.item_price?.max_cents ?? null,
+      const found = await search(constraints.provider_query, {
+        discovery_only: true, allowed_domains: selectedRetailers, market: constraints.market, limit: retrievalLimit, max_price_cents: constraints.item_price?.max_cents ?? null,
         max_price_comparator: constraints.item_price?.comparator ?? 'LTE', signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      if (settings.SHOPIFY_ENRICHMENT_ENABLED) {
+      const candidates = selectedRetailers.length
+        ? found.filter(item => selectedRetailers.some(retailer => matchesRetailer(item.retailer?.domain, retailer)))
+        : found;
+      const retailers = { available: availableRetailers, selected: selectedRetailers };
+      if (settings.SHOPIFY_ENRICHMENT_ENABLED && candidates.every(item => item.source === 'shopify')) {
         const enriched = await enrichShopify(candidates, constraints, search, controller.signal, settings);
         if (controller.signal.aborted) return;
-        return res.json({ ...searchResponse(constraints, enriched.candidates, 'available'), enrichment: enriched.metrics });
+        return res.json({ ...searchResponse(constraints, enriched.candidates, 'available'), enrichment: enriched.metrics, retailers });
       }
-      return res.json(searchResponse(constraints, candidates, 'available'));
+      const response = searchResponse(constraints, candidates, 'available');
+      response.provider.name = 'live';
+      response.warnings.push(...(found.providerWarnings ?? []));
+      if (selectedRetailers.length && !response.counts.shown) response.warnings.push({
+        code: 'NO_SELECTED_RETAILER_OFFERS', message: 'No offers match this search at the selected retailers.',
+      });
+      return res.json({ ...response, retailers });
     } catch (error) {
       if (controller.signal.aborted) return;
-      if (error?.code === 'SHOPIFY_RATE_LIMIT') {
+      if (['SHOPIFY_RATE_LIMIT', 'CHANNEL3_RATE_LIMIT'].includes(error?.code)) {
         if (Number.isFinite(error.retryAt)) res.set('Retry-After', String(Math.max(1, Math.ceil((error.retryAt - Date.now()) / 1000))));
         return res.status(429).json(searchResponse(constraints, [], 'rate_limited'));
       }
-      return res.status(503).json(searchResponse(constraints, [], 'unavailable'));
+      const response = searchResponse(constraints, [], 'unavailable');
+      if (error?.code === 'CHANNEL3_CREDITS') response.warnings = [{
+        code: 'DISCOVERY_CREDIT_LIMIT', message: 'Retailer search has reached its usage limit. Try again later.',
+      }];
+      return res.status(503).json(response);
     } finally {
       res.off('close', cancel);
     }

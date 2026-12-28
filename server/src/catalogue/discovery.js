@@ -1,12 +1,19 @@
 // server/src/catalogue/discovery.js
 import config from '../config.js';
+import { matchesRetailer } from './retailers.js';
+import { createDiscoveryRequests } from './discovery-requests.js';
+import { connectivityEvidence } from './taxonomy.js';
+import { createHash } from 'node:crypto';
 import { demoProductUrl } from './productUrl.js';
 import { getMerchants, getProducts } from './index.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { getDomain } from 'tldts';
 import { decimalToCents, supportsCents } from '../llm/productProvenance.js';
+import { publicHttpsUrl, normalizeShopifyOffers } from './normalize.js';
 import { createShopifySearch } from './providers/shopify.js';
+
+const channel3AttributionHosts = new Set(['buy.trychannel3.com', 'www.buy.trychannel3.com']);
 
 const tokens = (value) => new Set(String(value ?? '').toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter((part) => part.length > 1));
 // trusted_domains.json is editable configuration for source labeling, not a safety guarantee.
@@ -46,6 +53,7 @@ function priceInCents(value) {
   return cents !== null && cents > 0 ? cents : null;
 }
 function normalizeCategory(value) {
+  if (value && typeof value === 'object') value = value.title ?? value.slug;
   const text = String(value ?? '').toLocaleLowerCase();
   for (const category of ['mouse', 'keyboard', 'headset', 'monitor', 'webcam']) {
     if (new RegExp(`\\b${category}s?\\b`).test(text)) return category;
@@ -71,28 +79,54 @@ function diverse(products, limit) {
   return selected;
 }
 
+// Keep multiple canonical attribute values, including contradictions, for deterministic assessment.
+function channelSpecifications(entry) {
+  const specs = { ...(entry.specifications ?? {}) };
+  for (const [key, raw] of Object.entries(entry.structured_attributes ?? {})) {
+    const values = (Array.isArray(raw) ? raw : [raw]).filter(v => typeof v === 'string' || typeof v === 'boolean' || typeof v === 'number');
+    if (!values.length) continue;
+    const name = key.replaceAll('-', '_');
+    const prior = specs[name];
+    specs[name] = prior === undefined && values.length === 1 ? values[0] : [...new Set([prior, ...values].filter(v => v !== undefined))].join(' / ');
+  }
+  return Object.keys(specs).length ? specs : null;
+}
+
+function channelConflicts(specs) {
+  const evidence = connectivityEvidence(Object.entries(specs ?? {}).filter(([key]) => /connect|wireless|bluetooth/i.test(key)).map(([,value]) => String(value)).join(' '));
+  return [...evidence.present].some(value => evidence.absent.has(value)) ? ['connectivity'] : [];
+}
+
 export function createDiscovery({ fetchImpl = (...args) => fetch(...args), settings = config,
-  catalogueProducts = getProducts, merchants = getMerchants } = {}) {
+  catalogueProducts = getProducts, merchants = getMerchants, clock = Date.now } = {}) {
   let lastProvider = settings.CHANNEL3_API_KEY ? 'channel3' : 'curated';
   const searchShopify = createShopifySearch({ fetchImpl, settings });
-  async function channel3(query, limit, signal, allowedDomains = [], maxPriceCents = null) {
+  const shareChannel3 = createDiscoveryRequests({ clock });
+  async function channel3(query, limit, signal, allowedDomains = [], maxPriceCents = null, market) {
     if (!settings.CHANNEL3_API_KEY) return null;
     const filters = {};
     if (allowedDomains.length) filters.website_ids = allowedDomains;
     if (Number.isSafeInteger(maxPriceCents) && maxPriceCents > 0) filters.price = { max_price: maxPriceCents / 100 };
     const response = await fetchImpl(`${settings.CHANNEL3_API_URL}/v1/search`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': settings.CHANNEL3_API_KEY },
-      body: JSON.stringify({ query, limit, config: { country: settings.CHANNEL3_REGION }, ...(Object.keys(filters).length ? { filters } : {}) }),
+      body: JSON.stringify({ query, limit, config: { country: market?.country ?? settings.CHANNEL3_REGION, ...(market ? { currency: market.currency } : {}) }, ...(Object.keys(filters).length ? { filters } : {}) }),
       signal: AbortSignal.any([AbortSignal.timeout(8000), ...(signal ? [signal] : [])]),
     });
+    if (response.status === 429 || response.status === 402) {
+      const retry = response.headers.get('retry-after');
+      const retryAt = retry && /^\d+$/.test(retry) ? clock() + Number(retry) * 1000 : Date.parse(retry);
+      throw Object.assign(new Error('Retailer discovery unavailable'), {
+        code: response.status === 429 ? 'CHANNEL3_RATE_LIMIT' : 'CHANNEL3_CREDITS', retryAt,
+      });
+    }
     if (!response.ok) throw new Error(`Channel3 returned HTTP ${response.status}`);
     const body = await response.json();
     const rows = pageRows(body);
     const merchantList = new Map(merchants().map((entry) => [entry.name.toLowerCase(), entry.merchant_id]));
     const results = [];
-    rows.forEach((entry, index) => {
+    rows.forEach((entry) => {
       const offers = Array.isArray(entry.offers) && entry.offers.length ? entry.offers : [entry.offer ?? entry];
-      offers.forEach((offer, offerIndex) => {
+      offers.forEach((offer) => {
         // Channel3 ProductOffer uses `price: { price, currency }`; some
         // integrations expose amount/value or an explicit cents field.
         const rawCents = offer.price_cents ?? entry.price_cents;
@@ -102,43 +136,86 @@ export function createDiscovery({ fetchImpl = (...args) => fetch(...args), setti
         const url = offer.url ?? entry.url ?? entry.product_url;
         if (!entry.title || !Number.isSafeInteger(price_cents) || price_cents <= 0 || !url
           || !supportsCents(currency)) return;
-        let parsedUrl; try { parsedUrl = new URL(url); } catch { return; }
-        if (!['http:', 'https:'].includes(parsedUrl.protocol)) return;
-        const domain = parsedUrl.hostname;
-        if (offer.domain && registrableDomain(offer.domain) !== registrableDomain(domain)) return;
-        if (!domain) return;
-        const sellerValue = offer.merchant?.name ?? offer.merchant ?? offer.seller?.name ?? offer.seller ?? offer.name ?? domain;
-        const seller = String(sellerValue);
+        const parsedUrl = publicHttpsUrl(url);
+        if (!parsedUrl || parsedUrl.port || parsedUrl.hash) return;
+        const attributed = channel3AttributionHosts.has(parsedUrl.hostname);
+        const merchantUrl = offer.domain && publicHttpsUrl('https://' + offer.domain + '/');
+        if (offer.domain && (!merchantUrl || merchantUrl.hostname !== offer.domain || merchantUrl.port)) return;
+        const domain = merchantUrl?.hostname ?? (attributed ? null : parsedUrl.hostname);
+        if (!domain || channel3AttributionHosts.has(domain)) return;
+        if (!attributed && domain !== parsedUrl.hostname && parsedUrl.hostname !== 'www.' + domain) return;
+        if (allowedDomains.length && !allowedDomains.some(retailer => matchesRetailer(domain, retailer))) return;
+        const sellerName = [offer.seller?.name, offer.merchant?.name, offer.seller, offer.merchant, offer.name]
+          .find(value => typeof value === 'string' && value.trim())?.trim();
+        const sellerId = offer.seller_id ?? offer.seller?.id ?? offer.merchant_id ?? offer.merchant?.id;
+        const seller = sellerName ?? domain;
         const merchant_id = String(offer.merchant_id ?? entry.merchant_id ?? merchantList.get(seller.toLowerCase()) ?? `store:${registrableDomain(domain)}`);
-        const product = withSource({ product_id: `${String(entry.id ?? entry.product_id ?? `channel3-${index}`)}@${registrableDomain(domain) || offerIndex}`,
-          provider: 'channel3', provider_seller_id: offer.merchant_id,
+        const product = withSource({ product_id: 'channel3:' + createHash('sha256').update(JSON.stringify([entry.id ?? entry.product_id ?? entry.title, domain, sellerId ?? sellerName ?? null, offer.variant_id ?? entry.variants?.selected ?? null, offer.condition ?? null, offer.listing_id ?? null, offer.id ?? null, parsedUrl.href])).digest('hex'),
+          provider: 'channel3', provider_seller_id: offer.merchant_id, reported_seller_id: sellerId, reported_seller_name: sellerName,
           listing_id: offer.listing_id, variant_id: offer.variant_id,
           observed_at: (offer.price_cents != null || offer.price != null) && offer.url ? offer.observed_at : null,
           merchant_id, merchant_name: seller, title: String(entry.title), description: String(entry.description ?? ''),
           brand: String(entry.brand ?? ''), price_cents, currency: currency.trim().toUpperCase(),
-          source_fields: { price: rawCents ?? rawPrice ?? null, currency, url,
+          source_fields: { price: rawCents ?? rawPrice ?? null, currency, url, merchant_domain: domain,
             merchant: offer.merchant?.name ?? offer.merchant ?? offer.seller?.name ?? offer.seller ?? null },
-          specifications: entry.specifications ?? null,
+          specifications: channelSpecifications(entry), condition: offer.condition, canonical_product_id: entry.id ?? entry.product_id, outbound_url: parsedUrl.href, variant_specifications: offer.specifications ?? null, shipping_estimates: offer.shipping_estimates ?? null, offer_metadata: offer,
           category: normalizeCategory(entry.category ?? entry.category_hint),
           is_bundle: typeof entry.is_bundle === 'boolean' ? entry.is_bundle : null, url: parsedUrl.toString(), domain,
           attributes: entry.attributes && typeof entry.attributes === 'object' ? entry.attributes : undefined,
           payable_total_cents: Number.isSafeInteger(offer.payable_total_cents) ? offer.payable_total_cents
             : Number.isSafeInteger(entry.payable_total_cents) ? entry.payable_total_cents : undefined,
-          first_party: offer.first_party === true || entry.first_party === true, availability: offer.availability ?? 'unknown',
-          image_url: entry.image_url ?? null }, 'channel3');
+          first_party: offer.first_party === true || entry.first_party === true, availability: ({InStock:'in stock',OutOfStock:'out of stock'})[offer.availability] ?? offer.availability ?? 'unknown',
+          image_url: entry.image_url ?? entry.images?.[0]?.url ?? null }, 'channel3');
         product.marketplace_priority = marketplacePriority(product);
         results.push(product);
       });
     });
-    return results;
+    const unique = new Map(); const conflicts = new Set();
+    for (const product of results) {
+      const previous = unique.get(product.product_id);
+      if (previous && (previous.price_cents !== product.price_cents || previous.currency !== product.currency)) conflicts.add(product.product_id);
+      if (!previous) unique.set(product.product_id, product);
+    }
+    return [...unique.values()].filter(p => !conflicts.has(p.product_id));
   }
   async function searchProducts(query, { limit = 12, item_query = query, category_terms = [], allowed_domains = [],
-    max_price_cents = null, max_price_comparator = 'LTE', variant_id = null, discovery_only = false, signal } = {}) {
+    max_price_cents = null, max_price_comparator = 'LTE', variant_id = null, discovery_only = false, market, signal } = {}) {
     // Purchase-evaluation callers still use the legacy path. A preview must opt in explicitly.
     if (discovery_only === true) {
-      if (!settings.SHOPIFY_DISCOVERY_ENABLED) return [];
-      return searchShopify(query, { limit, signal, allowedDomains: allowed_domains, maxPriceCents: max_price_cents,
-        priceComparator: max_price_comparator, variantId: variant_id });
+      const tasks = [];
+      if (settings.SHOPIFY_DISCOVERY_ENABLED) tasks.push(['shopify', () => searchShopify(query, { limit, signal,
+        allowedDomains: allowed_domains, maxPriceCents: max_price_cents, priceComparator: max_price_comparator, variantId: variant_id })]);
+      if (settings.CHANNEL3_API_KEY && !variant_id) tasks.push(['channel3', async () => {
+        const domains = [...new Set(allowed_domains)].sort();
+        const locale = market ?? { country: settings.CHANNEL3_REGION ?? 'US', currency: 'USD' };
+        const key = JSON.stringify([query, locale.country, locale.currency, domains, limit, max_price_cents, max_price_comparator]);
+        const products = await shareChannel3(key, sharedSignal =>
+          channel3(query, limit, sharedSignal, domains, max_price_cents, locale), signal);
+        return products.flatMap(p => normalizeShopifyOffers([{ id: p.product_id, title: p.title, brand: p.brand,
+          specifications: p.specifications, categories: [{ value: p.category }], variants: [{
+            id: p.variant_id || p.product_id, title: p.title, url: 'https://' + p.domain + '/', price: { amount: p.price_cents, currency: p.currency },
+            observed_at: p.observed_at, availability: { available: p.availability === 'in stock' ? true : p.availability === 'out of stock' ? false : null },
+            condition: typeof p.condition === 'string' ? [p.condition] : [], seller: { id: p.reported_seller_id ?? null, name: p.reported_seller_name ?? null },
+            media: p.image_url ? [{ type: 'image', url: p.image_url }] : [],
+            specifications: p.variant_specifications, fulfillment: { methods: p.shipping_estimates ?? [] },
+          }] }], { limit, maxPrice: max_price_cents === null ? null : max_price_cents - (max_price_comparator === 'LT' ? 1 : 0), allowedDomains: allowed_domains, retrievedAt: new Date().toISOString() }).map(item => ({ ...item, source: 'channel3', discovery_provider: 'channel3', product: {...item.product, id:p.canonical_product_id ?? p.product_id}, detail_conflicts: channelConflicts(p.specifications), source_fields: p.source_fields, domain: p.domain, outbound_url: p.url, url: p.url, offer: {...item.offer, url:p.url}, retailer: {...item.retailer, domain:p.domain} })));
+      }]);
+      if (!tasks.length) return [];
+      const settled = await Promise.allSettled(tasks.map(([, run]) => run()));
+      signal?.throwIfAborted();
+      if (tasks.length === 1 && settled[0].status === 'rejected') throw settled[0].reason;
+      if (settled.every(result => result.status === 'rejected')) {
+        throw Object.assign(new Error('No live discovery provider is available'), { code: 'DISCOVERY_UNAVAILABLE' });
+      }
+      const products = settled.flatMap(result => result.status === 'fulfilled' ? result.value : []);
+      // Never fuse fields across sellers or variants. Suppress only byte-equivalent offer evidence.
+      const seen = new Set();
+      const result = products.filter(item => { const key = JSON.stringify([item.source, item.product, item.variant, item.offer]);
+        if (seen.has(key)) return false; seen.add(key); return true; });
+      const warnings = settled.flatMap((entry, i) => entry.status === 'rejected'
+        ? [{ code: 'PROVIDER_PARTIAL_FAILURE', message: 'Some retailer results are temporarily unavailable.' }] : []);
+      if (warnings.length) Object.defineProperty(result, 'providerWarnings', { value: warnings });
+      return result;
     }
     const safeLimit = Math.min(12, Math.max(1, Number(limit) || 12));
     const queryTerms = new Set([...tokens(query), ...tokens(item_query), ...category_terms.flatMap((term) => [...tokens(term)])]);
@@ -177,7 +254,7 @@ export function createDiscovery({ fetchImpl = (...args) => fetch(...args), setti
     return diverse(reranked, safeLimit).map((product) => ({ ...product, discovery_provider: provider }));
   }
   function getDiscoveryStatus() {
-    return { provider: lastProvider, shopify_enabled: settings.SHOPIFY_DISCOVERY_ENABLED === true,
+    return { provider: lastProvider, shopify_enabled: settings.SHOPIFY_DISCOVERY_ENABLED === true, channel3_enabled: Boolean(settings.CHANNEL3_API_KEY),
       demo_listings: settings.INCLUDE_DEMO_LISTINGS === true, region: settings.CHANNEL3_REGION };
   }
   return Object.freeze({ searchProducts, getDiscoveryStatus });
