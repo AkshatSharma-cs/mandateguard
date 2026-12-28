@@ -2,9 +2,9 @@ import type { Mandate } from '../types';
 export const money = (n: number) => '$' + (n / 100).toFixed(2);
 export const when = (iso: string) => new Date(iso).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
 const rules = [
-  ['require_first_party', 'Require the store to sell the item directly'],
-  ['allow_bundles', 'Allow bundles'],
-  ['allow_addons', 'Allow add-ons and warranties'],
+  ['require_first_party', 'Require a direct seller', 'Exclude marketplace resellers.'],
+  ['allow_bundles', 'Allow bundles', 'Include items packaged together.'],
+  ['allow_addons', 'Allow add-ons and warranties', 'Include optional extras within the budget.'],
 ] as const;
 
 export function Limits({ task }: { task: Mandate }) {
@@ -32,8 +32,8 @@ export function Restrictions({ task }: { task?: Mandate }) {
       <input className="form-control" name="sites" defaultValue={task?.allowed_domains?.join(', ')} placeholder="store.example, shop.example" />
       <small>Leave blank to allow any domain that passes verification.</small>
     </label>
-    {rules.map(([name, label]) => <label className="tick" key={name}>
-      <input type="checkbox" name={name} defaultChecked={task ? task[name] === true : name === 'require_first_party'} />{label}
+    {rules.map(([name, label, hint]) => <label className="switch" key={name}><span>{label}<small>{hint}</small></span>
+      <input type="checkbox" name={name} defaultChecked={task ? task[name] === true : name === 'require_first_party'} />
     </label>)}
   </>;
 }

@@ -145,7 +145,7 @@ async (page, screenshots) => {
         expect(await page.locator('article').count() === 0, term);
     }
     expect(requests.every(r => r[1] === 'POST' && r[2] === 'fixture+token'), 'csrf');
-    for (const [name, title] of [['Mandates', 'Mandates'], ['Activity', 'Activity'], ['Settings', 'Preferences'], ['Shop', 'What are you looking for?']]) {
+    for (const [name, title] of [['Mandates', 'Mandates'], ['Activity', 'Activity'], ['Settings', 'Shopping preferences'], ['Shop', 'What are you looking for?']]) {
         await page.getByRole('link', { name, exact: true }).click();
         await page.getByRole('heading', { name: title, exact: true }).first().waitFor();
         checks.push(name);

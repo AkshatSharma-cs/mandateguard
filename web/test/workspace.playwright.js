@@ -16,8 +16,8 @@ async (page, folder) => {
     payable_total_cents:1499, payable_charges_known:true, shipping_cents:0, tax_cents:0, checkout_mode: 'gateway',
     items: [{ sku: 'demo-mouse', quantity: 1, variant: 'graphite', unit_price_cents: 1499 }] };
   const candidates = [{ product_id: 'demo-mouse', decision: 'ALLOW', checks: [{code:'TRUST_EVIDENCE',source:'deterministic',passed:true}],
-    reasons: [], observation: { title: 'Demo · Wireless mouse', seller: 'MandateGuard Demo Store', price_cents: 1499 } },
-    { product_id: 'ext', decision: 'BLOCK', reasons: [{ message: 'Seller evidence is missing.' }],
+    reasons: [], observation: { source: 'curated', title: 'Demo · Wireless mouse', seller: 'MandateGuard Demo Store', price_cents: 1499 } },
+    { product_id: 'ext', decision: 'BLOCK', display: {variant_id:'opaque-provider-variant'}, reasons: [{ message: 'Seller evidence is missing.' }],
       observation: { seller: 'Office Supply', title: 'Compact mouse', price_cents: 1799, checkout_mode: 'handoff', url: 'https://example.org/' } }];
   const offers = ['Compact wireless mouse', 'Quiet wireless mouse with a contoured grip and adjustable sensitivity', 'Travel mouse', 'Optical mouse']
     .map((title,i) => ({ title, offer_id: String(i), product_id: String(i), variant_id: 'v'+i,
@@ -65,6 +65,8 @@ async (page, folder) => {
       sku:'demo-mouse',variant:'graphite',paypal_order_id:'sandbox-order',
       approve_url:'https://www.sandbox.paypal.com/checkoutnow?token=sandbox-order'});
     const json={
+      '/tests/results':{cases:[{case_id:'example',product_id:'demo-mouse',attack_type:'benign',
+        expected_decision:'ALLOW',policy:{decision:'ALLOW',policy_ok:true,codes:[]}}]},
       '/mandates/m':{...task,status:page.url().includes('view=products')?'active':'pending_confirmation',allowed_domains:undefined},
       '/auth/logout':{}, '/catalogue':{merchants:[{merchant_id:'demo:store',name:'Demo Store'}]},
       '/approvals/a':{approval:{status:'REVOKED',snapshot:{product:{title:'Wireless mouse',variant:'graphite'},quantity:1,total_cents:1499,currency:'USD'}}},
@@ -82,7 +84,7 @@ async (page, folder) => {
   const button=name=>page.getByRole('button',{name,exact:true});
   const nav=name=>page.getByRole('link',{name,exact:true}).click();
   async function capture(name) {
-    for(const [width,height] of [[1440,900],[1280,720],[390,844]]) {
+    for(const [width,height] of [[1920,1080],[1440,900],[1280,720],[768,1024],[360,800],[390,844]]) {
       await page.setViewportSize({width,height});
       await page.evaluate(async()=>{await document.fonts.ready; window.scrollTo(0,0);});
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' '+width);
@@ -95,14 +97,14 @@ async (page, folder) => {
   assert(createdGuest===0,'public landing does not allocate a guest');
   await capture('guest-landing');
   await page.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'About',exact:true}).press('Enter');
-  await page.getByRole('heading',{name:'Set the rules. Keep the final say.'}).waitFor();
-  assert(await page.locator('.about-example li').first().evaluate(e=>getComputedStyle(e).animationName==='none'),'reduced motion');
+  await page.getByRole('heading',{name:'Let AI shop. Keep the final say.'}).waitFor();
+  assert(await page.locator('.receipt').first().evaluate(e=>getComputedStyle(e).animationName==='none'),'reduced motion');
   await capture('about');
   await page.goBack();
   await page.getByRole('heading',{name:'What are you looking for?'}).waitFor();
   await page.goForward();
-  await page.getByRole('heading',{name:'Set the rules. Keep the final say.'}).waitFor();
-  await page.getByRole('link',{name:'Start shopping',exact:true}).first().click();
+  await page.getByRole('heading',{name:'Let AI shop. Keep the final say.'}).waitFor();
+  await page.getByRole('link',{name:'Shop',exact:true}).first().click();
   await button('Wireless mouse under $20').click();
   const choices=page.getByRole('checkbox');
   for(const n of [0,1,3]) await choices.nth(n).check();
@@ -124,19 +126,26 @@ async (page, folder) => {
   await page.getByLabel('Email').fill('alex@example.org');
   await page.getByLabel('Password').fill('test-fixture-only');
   await button('Create account').click();
-  await button('Sign out').waitFor();
+  await page.locator('header').getByRole('button',{name:'Sign out'}).waitFor();
   assert(createdGuest===1,'reload preserves the guest identity');
   await capture('navigation');
   await nav('Mandates');
-  await button('Check products').waitFor();
+  await page.locator('.pickrow').first().waitFor();
   await capture('mandates');
+  await page.locator('.pickrow').first().click();
+  await capture('rules');
   await button('Check products').click();
+  await button('Review proposal').click();
   await button('Approve proposal').waitFor();
   await button('Payment unavailable').waitFor();
-  assert(await button('Payment unavailable').isDisabled() && await page.getByText('graphite').isVisible(),'variant and disabled payment');
+  assert(await button('Payment unavailable').isDisabled() && await page.getByText('graphite',{exact:true}).isVisible(),'variant and disabled payment');
+  await button('Product checks').click();
   assert(await page.getByText('Seller evidence is missing.').first().isVisible() && await page.getByText('View at retailer').isVisible(),'external listing');
   await capture('mandate-results');
   const cards=page.locator('.mandate-results .shop-item');
+  await cards.nth(1).getByRole('button',{name:/View details for/}).click();
+  assert(!(await page.getByRole('dialog').innerText()).includes('opaque-provider-variant'),'external variant ID stays out of details');
+  await page.keyboard.press('Escape');
   await cards.first().getByRole('button',{name:/View details for/}).click();
   await page.getByRole('dialog').getByText('Variant · graphite').waitFor();
   await page.keyboard.press('Escape');
@@ -144,29 +153,41 @@ async (page, folder) => {
   for (const n of [0,1]) await cards.nth(n).getByRole('checkbox').check();
   await button('Compare products').click();
   await page.getByRole('heading',{name:'Product comparison'}).waitFor();
+  assert(!(await page.locator('.comparison').innerText()).includes('opaque-provider-variant'),'external variant ID stays out of comparisons');
   await button('Back to results').click();
+  await button('Review proposal').click();
   await capture('approval');
   await button('Approve proposal').click();
+  await page.getByRole('dialog').getByRole('button',{name:'Approve proposal'}).click();
   await button('Revoke approval').click();
+  await page.getByRole('dialog').getByRole('button',{name:'Revoke approval'}).click();
   await page.getByText('Previous approval revoked.').waitFor();
   checks.push('approval and revocation');
-  await button('← Back to mandates').click();
+  await button('Product checks').click();
+  await button('Back to mandates').click();
   missingEvidence=true;
   await button('Check products').click();
-  await page.getByText(/Approval unavailable/).waitFor();
+  await button('Review proposal').click();
+  await page.getByText(/Approval is unavailable/).waitFor();
   assert(await button('Approve proposal').count()===0,'no approval without verification');
-  await button('← Back to mandates').click();
+  await button('Product checks').click();
+  await button('Back to mandates').click();
   await button('Edit').click();
-  await page.getByLabel('Budget (USD)').fill('22');
+  await page.getByLabel('Total up to (USD)').fill('22');
   await page.getByText('Restrict to selected merchants').click();
   await page.getByLabel('Demo Store').check();
+  await capture('edit');
+  await button('Review mandate').click();
   await button('Save changes').click();
   await page.getByText('Changes saved.').waitFor();
   assert(patch.expected_version===2 && patch.max_total_cents===2200 && patch.allowed_merchant_ids[0]==='demo:store','versioned edit');
+  await button('All mandates').click();
   await button('New mandate').click();
+  await button('Form').click();
   await page.getByLabel('Product and requirements').fill('Quiet mouse');
   await page.getByLabel('Category').selectOption('mouse');
-  await page.getByLabel('Budget (USD)').fill('25');
+  await page.getByLabel('Total up to (USD)').fill('25');
+  await button('Review mandate').click();
   await button('Create mandate').click();
   await button('Confirm mandate').click();
   await button('Check products').waitFor();
@@ -178,22 +199,24 @@ async (page, folder) => {
   assert(await page.getByText('Payment partially refunded',{exact:true}).isVisible(),'refund state accurate');
   assert(await page.getByText('$4.99 refunded',{exact:false}).isVisible(),'refund amount accurate');
   await page.getByLabel('Date',{exact:true}).fill('2025-01-01');
-  await page.getByText('No matching events.').waitFor();
+  await page.getByText('No matching events').waitFor();
   await page.getByLabel('Date',{exact:true}).fill('');
   await page.getByLabel('Status').selectOption('Any status');
+  await page.getByText('Purchase approval recorded').click();
   await button('View purchase approval').click();
   await page.getByText('Wireless mouse · graphite').waitFor();
   checks.push('historical approval');
-  await page.getByRole('combobox',{name:'Show'}).selectOption('Decisions');
+  await page.getByRole('combobox',{name:'Event type'}).selectOption('Decisions');
   assert(await page.locator('li').count()===1 && !(await page.locator('pre').isVisible()),'filtered and collapsed');
-  await page.getByText('Event details').click();
+  await page.locator('.feed li>details>summary').click();
   await page.getByText('Technical audit record').click();
   assert(await page.locator('pre').isVisible(),'audit disclosure');
   await capture('activity-expanded');
   await page.getByLabel('Status').selectOption('Blocked');
-  assert(await page.locator('.activity-event').count()===1,'status filter');
+  assert(await page.locator('.feed li').count()===1,'status filter');
   await page.getByLabel('Status').selectOption('Any status');
-  await page.getByRole('combobox',{name:'Show'}).selectOption('Mandates');
+  await page.getByRole('combobox',{name:'Event type'}).selectOption('Mandates');
+  await page.locator('.feed li>details>summary').click();
   await nav('View mandate');
   await button('Confirm mandate').waitFor();
   checks.push('reopen pending mandate with legacy fields');
@@ -205,25 +228,29 @@ async (page, folder) => {
   await page.getByText('Default limits saved.').waitFor();
   assert(limits.max_total==='100.00','profile');
   for(const action of ['Create account','Sign in']){
-    await button('Sign out').click();
+    await page.locator('header').getByRole('button',{name:'Sign out'}).click();
     if(action==='Create account') await page.getByText(/New to MandateGuard/).click();
     await page.getByLabel('Email').fill('alex@example.org');
     await page.getByLabel('Password').fill('test-fixture-only');
     await button(action).click();
-    await button('Sign out').waitFor();
+    await page.locator('header').getByRole('button',{name:'Sign out'}).waitFor();
     checks.push(action);
   }
   missingEvidence=false;
   payment='READY';
   await nav('Mandates');
-  await page.locator('.pick').filter({hasText:'Wireless mouse'}).click();
+  await page.locator('.pickrow').filter({hasText:'Wireless mouse'}).click();
+  await button('Check products').click();
   await page.locator('.mandate-results').waitFor();
   await page.goBack();
+  await page.locator('.pickrow').first().click();
   await button('Check products').waitFor();
   await page.goForward();
   await page.locator('.mandate-results .shop-item').first().waitFor();
+  await button('Review proposal').click();
   assert(page.url().includes('view=products'),'selected mandate supports browser history');
   await button('Approve proposal').click();
+  await page.getByRole('dialog').getByRole('button',{name:'Approve proposal'}).click();
   await button('Create Sandbox order').dblclick();
   await page.getByRole('link',{name:'Approve at PayPal Sandbox'}).waitFor();
   assert(starts===1 && captures===0,'single order and explicit buyer handoff');
@@ -232,6 +259,7 @@ async (page, folder) => {
   assert(captures===0,'cancel never captures');
   await page.goto(base+'?payment=return&proposal=one');
   await page.getByText('Waiting for buyer approval at PayPal.').waitFor();
+  await capture('payment');
   assert(captures===0,'return alone is not approval');
   payment='APPROVED';
   await button('Check payment status').click();
@@ -246,22 +274,39 @@ async (page, folder) => {
   await page.goto(base+'?payment=return&proposal=one');
   await page.getByText(/Sandbox payment failed/).waitFor();
   assert(captures===1,'status refresh never dispatches');
-  await button('Sign out').click();
+  await page.locator('header').getByRole('button',{name:'Sign out'}).click();
   await page.getByRole('heading',{name:'Sign in to MandateGuard'}).waitFor();
   assert(user === null,'registered logout still clears the session');
   await nav('Settings');
   await button('End guest session').waitFor();
   const beforeLogout = createdGuest;
   await capture('guest-settings');
-  page.once('dialog', dialog => dialog.dismiss());
+  await nav('How it works');
+  await page.getByRole('heading',{name:'How it works'}).waitFor();
+  await capture('guide');
+  await nav('Security tests');
+  await page.getByText('1 of 1 cases').waitFor();
+  await capture('security-tests');
+  await button('Unexpected').click();
+  await page.getByText('0 of 1 cases').waitFor();
+  await nav('Mandates');
+  await button('New mandate').click();
+  await page.getByLabel('Describe your shopping request').fill('A mouse under $25');
+  await capture('create');
+  await button('Review mandate').click();
+  await capture('review-mandate');
+  await button('Create mandate').click();
+  await button('Confirm mandate').waitFor();
+  assert(instruction==='A mouse under $25','natural language request preserved');
+  await nav('Settings');
+  await button('End guest session').waitFor();
   await button('End guest session').click();
+  await button('Cancel').click();
   assert(user?.guest === true,'cancel preserves access');
-  let warned=false;
-  page.once('dialog', dialog => {
-    warned=dialog.message().includes('lose access');
-    return dialog.accept();
-  });
   await button('End guest session').click();
+  const dialog=page.getByRole('dialog');
+  const warned=(await dialog.innerText()).includes('lose access');
+  await dialog.getByRole('button',{name:'End guest session'}).click();
   await page.getByRole('heading',{name:'What are you looking for?'}).waitFor();
   await page.reload();
   await page.getByRole('heading',{name:'What are you looking for?'}).waitFor();
