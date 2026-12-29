@@ -1,252 +1,122 @@
-import { useState, useEffect, useRef } from 'react';
-import { Mouse, Play, Pause, ArrowRight } from 'lucide-react';
-import { Facts, Heading, type Fact } from '../components/Workspace';
+import { useEffect, useRef } from 'react';
+import { ArrowRight } from 'lucide-react';
+import { Heading } from '../components/Workspace';
+import { AboutDemo, type DemoVideo } from './AboutDemo';
+import {
+  ApprovalIllustration,
+  BrowserIllustration,
+  DecisionIllustration,
+  HeroShield,
+  MandateIllustration,
+} from './AboutArtwork';
 import './refinement.css';
+import './about.css';
 
-const go = (page: string) => {
-  location.hash = '#/' + page;
-};
-
-type VideoVariant = { src: string; poster: string };
-type DemoVideo = { wide: VideoVariant; portrait: VideoVariant; captions: string };
-
-const portraitLayout = '(max-width: 767px) and (orientation: portrait)';
-
-function scrollToDemo(element: HTMLElement) {
-  element.focus({ preventScroll: true });
-  element.scrollIntoView({
-    block: 'center',
-    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
-  });
-}
-
-export function About({ video }: { video?: DemoVideo }) {
-  const player = useRef<HTMLVideoElement>(null);
-  const walkthrough = useRef<HTMLHeadingElement>(null);
-  const [portrait, setPortrait] = useState(() => matchMedia(portraitLayout).matches);
-  const [startedInPortrait, setStartedInPortrait] = useState<boolean | null>(null);
-  const [mediaFailed, setMediaFailed] = useState(false);
-  const usePortrait = startedInPortrait ?? portrait;
-  const media = usePortrait ? video?.portrait : video?.wide;
-  const [time, setTime] = useState(0),
-    [play, setPlaying] = useState(false);
+export function About({ video }: { video: DemoVideo }) {
+  const story = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    const layout = matchMedia(portraitLayout);
-    const update = () => setPortrait(layout.matches);
-    layout.addEventListener('change', update);
-    update();
-    return () => layout.removeEventListener('change', update);
+    if (typeof IntersectionObserver === 'undefined') return;
+    const sections = story.current?.querySelectorAll('[data-about-reveal]');
+    const observer = new IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        if (!isIntersecting) continue;
+        target.setAttribute('data-about-reveal', 'visible');
+        observer.unobserve(target);
+      }
+    }, { threshold: 0.25 });
+    sections?.forEach((section) => observer.observe(section));
+    return () => observer.disconnect();
   }, []);
-  useEffect(() => {
-    if (!play) return;
-    let id = setInterval(() => setTime((t) => Math.min(15, t + 1)), 1000);
-    return () => clearInterval(id);
-  }, [play]);
-  useEffect(() => {
-    if (time === 15) setPlaying(false);
-  }, [time]);
-  const stage = Math.min(Math.floor(time / 5), 2);
-
-  function startDemo() {
-    const mediaPlayer = player.current;
-    if (mediaPlayer) {
-      scrollToDemo(mediaPlayer);
-      // Call play in the activation handler so mobile browsers can allow sound.
-      void mediaPlayer.play().catch(() => {
-        // Native controls remain available if the browser requires direct interaction.
-      });
-    } else if (walkthrough.current) {
-      scrollToDemo(walkthrough.current);
-      setTime(0);
-      setPlaying(true);
-    }
-  }
 
   return (
-    <article className="story">
-      <section className="intro">
+    <article className="about-story" ref={story}>
+      <section className="about-intro">
         <div>
           <h1>
             Let AI shop.
             <br />
             <em>Keep the final say.</em>
           </h1>
+          <p>MandateGuard checks what your assistant finds against the rules you set. You decide whether to buy.</p>
+        </div>
+        <HeroShield />
+      </section>
+      <div className="about-feature">
+        <AboutDemo video={video} />
+        <section className="about-origin">
+          <h2>Why I built MandateGuard</h2>
           <p>
-            MandateGuard checks what your assistant finds against the rules you set. You decide whether to buy.
+            AI assistants can find products and compare prices, but what happens when they misunderstand
+            your instructions or a seller changes the terms at checkout?
           </p>
-          <button className="mbtn primary" onClick={startDemo}>
-            <Play />
-            {mediaFailed ? 'Play the interactive walkthrough' : 'Watch the 15-second demo'}
-          </button>
-        </div>
-        <svg
-          viewBox="0 0 500 380"
-          role="img"
-          aria-label="Three shopping rules pass through a check before a purchase"
-        >
-          <defs>
-            <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
-              <circle cx="2" cy="2" r="1.3" fill="#aec4ec" />
-            </pattern>
-          </defs>
-          <rect width="500" height="380" fill="url(#dots)" />
-          <g transform="translate(250 182)">
-            {[64, 32, 0].map((y, i) => (
-              <g key={y} transform={'translate(0 ' + y + ')'}>
-                <path
-                  d="M-175 -22 Q-190 -30 -175 -38 L-12 -121 Q0 -127 12 -121 L175 -38 Q190 -30 175 -22 L12 62 Q0 68 -12 62 Z"
-                  fill={['#afcafa', '#e9f2ff', '#002994'][i]}
-                  stroke="#002994"
-                  strokeWidth="2"
-                />
-              </g>
-            ))}
-            <path
-              d="M-68 -37 L-6 -72 69 -39 65 -22 Q55 2 10 9 Q-39 1 -68 -37Z"
-              stroke="white"
-              fill="none"
-              strokeWidth="5"
-            />
-            <path d="M-25 -32 L-1 -19 33 -40" stroke="white" strokeWidth="7" fill="none" strokeLinecap="round" />
-          </g>
-        </svg>
-      </section>
-      <section>
-        <h2>Why we built it</h2>
-        <p>
-          “Find me a mouse under $25” sounds simple. A store might add a warranty, change the price at checkout or
-          list a different seller. An assistant can miss the difference.
-        </p>
-      </section>
-      {video && media && (
-        <section id="demo" className="about-demo-video" aria-labelledby="about-video-title">
-          <h2 id="about-video-title">Watch how it works</h2>
-          {mediaFailed ? (
-            <p role="status">The video is unavailable. The interactive walkthrough is just below.</p>
-          ) : (
-            <video
-              ref={player}
-              className={usePortrait ? 'portrait' : undefined}
-              src={media.src}
-              poster={media.poster}
-              controls
-              playsInline
-              preload="none"
-              tabIndex={0}
-              aria-label="MandateGuard 15-second demo"
-              onPlay={() => setStartedInPortrait(usePortrait)}
-              onError={(event) => {
-                setMediaFailed(true);
-                if (document.activeElement === event.currentTarget) {
-                  walkthrough.current?.focus();
-                }
-              }}
-            >
-              <track src={video.captions} kind="captions" srcLang="en" label="English" />
-            </video>
-          )}
-          <details>
-            <summary>Video transcript</summary>
+          <p>
+            I built MandateGuard to make sure every proposed purchase follows the rules you set, and that
+            you always have the final say.
+          </p>
+        </section>
+      </div>
+      <section className="about-process" aria-labelledby="about-process-title">
+        <h2 id="about-process-title">From rules to approval</h2>
+        <section className="about-chapter" data-about-reveal="">
+          <div className="about-chapter-copy">
+            <h3>Who sets the rules?</h3>
             <p>
-              A shopper types “Wireless mouse under $25” and excludes add-ons. Over upbeat music, a $21.25
-              mouse appears with a $6 warranty, bringing the total to $27.25. MandateGuard blocks approval
-              because the warranty is excluded and the total is $2.25 over budget. The video ends with
-              “Let AI shop. Keep the final say.”
+              You choose a spending limit, which websites are eligible, how many items you want and whether
+              add-ons are allowed. An assistant can suggest products. It cannot grant itself permission.
             </p>
-          </details>
-        </section>
-      )}
-      <section id={video ? 'walkthrough' : 'demo'} aria-labelledby="walkthrough-title">
-        <div>
-          <h2 id="walkthrough-title" ref={walkthrough} tabIndex={-1}>
-            One request, three checks
-          </h2>
-          <p>Follow a sample purchase in 15 seconds.</p>
-          <div className="bar">
-            <button
-              className="mbtn"
-              onClick={() => {
-                if (time === 15) setTime(0);
-                setPlaying(!play);
-              }}
-            >
-              {play ? <Pause /> : <Play />}
-              {play ? 'Pause' : time === 15 ? 'Replay' : 'Play'}
-            </button>
-            <input
-              type="range"
-              aria-label="Demo seconds"
-              min="0"
-              max="15"
-              value={time}
-              onChange={(e) => setTime(+e.target.value)}
-            />
-            <span>{time}s / 15s</span>
           </div>
-        </div>
-        <div className="receipt" key={stage}>
-          <Mouse />
-          <h3>{['Your rules', 'Listing checked', 'Approval blocked'][stage]}</h3>
-          <Facts
-            rows={
-              [
-                [
-                  ['Wireless mouse', '1 item'],
-                  ['Total limit', '$25.00'],
-                  ['Add-ons', 'Excluded'],
-                ],
-                [
-                  ['Arc mouse', '$21.25'],
-                  ['Warranty', '+$6.00'],
-                  ['Total', '$27.25'],
-                ],
-                [
-                  ['Over budget', '$2.25'],
-                  ['Warranty', 'Excluded'],
-                  ['Payment', 'Stopped'],
-                ],
-              ][stage] as Fact[]
-            }
-          />
-        </div>
-      </section>
-      {[
-        [
-          'Who sets the rules?',
-          'You choose a spending limit, eligible websites and whether a store can include extras. An assistant can suggest products. It cannot grant itself permission.',
-        ],
-        [
-          'How a decision is made',
-          'The same rules and evidence produce the same decision. A conflict blocks the offer. Missing evidence needs review. A match can go to you for approval.',
-        ],
-        [
-          'What approval covers',
-          'Your decision applies to a specific offer. If its terms change, it needs another check. Activity keeps the reasons and payment events together.',
-        ],
-        [
-          'Planned browser extension',
-          'The next step is to bring these checks to the product page as you browse. A local prototype exists. Public release is planned.',
-        ],
-        [
-          'What comes next',
-          'More shopping sources, richer product specifications and better price and delivery comparisons are planned.',
-        ],
-      ].map(([a, b]) => (
-        <section key={a}>
-          <h2>{a}</h2>
-          <p>{b}</p>
+          <MandateIllustration />
         </section>
-      ))}
-      <div className="bar">
-        <button className="mbtn primary" onClick={() => go('console')}>
-          Explore mandates
-        </button>
-        <a href="#/tests">See security tests</a>
+        <section className="about-chapter" data-about-reveal="">
+          <div className="about-chapter-copy">
+            <h3>How a decision is made</h3>
+            <p>
+              The same rules and evidence produce the same decision. A conflict blocks the offer. Missing
+              evidence needs review. An eligible offer still needs your approval.
+            </p>
+          </div>
+          <DecisionIllustration />
+        </section>
+        <section className="about-chapter about-approval" data-about-reveal="">
+          <div className="about-chapter-copy">
+            <h3>What approval covers</h3>
+            <p>
+              Your decision applies to one specific offer. If the price, seller or other terms change, the
+              offer needs another check. Activity keeps the reasons and payment events together.
+            </p>
+          </div>
+          <ApprovalIllustration />
+        </section>
+      </section>
+      <div className="about-future">
+        <section className="about-chapter about-extension" data-about-reveal="">
+          <div className="about-chapter-copy">
+            <h2>Planned browser extension</h2>
+            <p>
+              A local prototype exists. A public extension is planned so you can check a product against your
+              rules from the retailer’s product page.
+            </p>
+          </div>
+          <BrowserIllustration />
+        </section>
+        <section className="about-roadmap" data-about-reveal="">
+          <h2>What comes next</h2>
+          <ul>
+            <li>More shopping sources</li>
+            <li>Richer product specifications</li>
+            <li>Better price and delivery comparisons</li>
+          </ul>
+          <div className="bar about-actions">
+            <a className="mbtn primary" href="#/console">Explore mandates</a>
+            <a href="#/tests">See security tests</a>
+          </div>
+        </section>
       </div>
     </article>
   );
 }
+
 export function Guide() {
   return (
     <div className="narrow stack" id="how">
