@@ -638,14 +638,50 @@
   & .story .bar {
     margin-top: 26px;
   }
-  & #demo {
+  & #demo,
+  & #walkthrough {
     background: #eef4ff;
     padding: clamp(22px, 4vw, 60px);
     border-radius: 18px;
     border: none;
   }
-  & #demo h2 {
+  & #demo h2,
+  & #walkthrough h2 {
     margin-bottom: 12px;
+  }
+  & #demo.about-demo-video {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    justify-items: center;
+    scroll-margin-top: 72px;
+    margin-bottom: 24px;
+  }
+  & #demo.about-demo-video h2 {
+    margin: 0;
+  }
+  & .about-demo-video video {
+    display: block;
+    width: min(100%, 800px);
+    aspect-ratio: 16 / 9;
+    object-fit: contain;
+    background: #101d37;
+    border-radius: 12px;
+  }
+  & .about-demo-video video.portrait {
+    width: min(100%, 320px, 42svh);
+    aspect-ratio: 9 / 16;
+  }
+  & .about-demo-video details {
+    width: min(100%, 800px);
+  }
+  & .about-demo-video summary {
+    width: fit-content;
+    cursor: pointer;
+    color: var(--blue);
+    font-weight: 600;
+  }
+  & .about-demo-video details p {
+    margin: 8px 0 0;
   }
   & .receipt {
     background: white;
@@ -671,7 +707,7 @@
   }
 }
 @supports (animation-timeline: view()) {
-  .mg .story section:not(.intro) {
+  .mg .story section:not(.intro, .about-demo-video) {
     animation: arrive both;
     animation-timeline: view();
     animation-range: entry 0% entry 40%;

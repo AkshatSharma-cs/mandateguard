@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Mouse, Play, Pause, ArrowRight } from 'lucide-react';
 import { Facts, Heading, type Fact } from '../components/Workspace';
 import './refinement.css';
@@ -7,9 +7,37 @@ const go = (page: string) => {
   location.hash = '#/' + page;
 };
 
-export function About({ video }: { video?: { mp4?: string; webm?: string; captions: string } }) {
+type VideoVariant = { src: string; poster: string };
+type DemoVideo = { wide: VideoVariant; portrait: VideoVariant; captions: string };
+
+const portraitLayout = '(max-width: 767px) and (orientation: portrait)';
+
+function scrollToDemo(element: HTMLElement) {
+  element.focus({ preventScroll: true });
+  element.scrollIntoView({
+    block: 'center',
+    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+  });
+}
+
+export function About({ video }: { video?: DemoVideo }) {
+  const player = useRef<HTMLVideoElement>(null);
+  const walkthrough = useRef<HTMLHeadingElement>(null);
+  const [portrait, setPortrait] = useState(() => matchMedia(portraitLayout).matches);
+  const [startedInPortrait, setStartedInPortrait] = useState<boolean | null>(null);
+  const [mediaFailed, setMediaFailed] = useState(false);
+  const usePortrait = startedInPortrait ?? portrait;
+  const media = usePortrait ? video?.portrait : video?.wide;
   const [time, setTime] = useState(0),
     [play, setPlaying] = useState(false);
+
+  useEffect(() => {
+    const layout = matchMedia(portraitLayout);
+    const update = () => setPortrait(layout.matches);
+    layout.addEventListener('change', update);
+    update();
+    return () => layout.removeEventListener('change', update);
+  }, []);
   useEffect(() => {
     if (!play) return;
     let id = setInterval(() => setTime((t) => Math.min(15, t + 1)), 1000);
@@ -18,7 +46,23 @@ export function About({ video }: { video?: { mp4?: string; webm?: string; captio
   useEffect(() => {
     if (time === 15) setPlaying(false);
   }, [time]);
-  let stage = Math.min(Math.floor(time / 5), 2);
+  const stage = Math.min(Math.floor(time / 5), 2);
+
+  function startDemo() {
+    const mediaPlayer = player.current;
+    if (mediaPlayer) {
+      scrollToDemo(mediaPlayer);
+      // Call play in the activation handler so mobile browsers can allow sound.
+      void mediaPlayer.play().catch(() => {
+        // Native controls remain available if the browser requires direct interaction.
+      });
+    } else if (walkthrough.current) {
+      scrollToDemo(walkthrough.current);
+      setTime(0);
+      setPlaying(true);
+    }
+  }
+
   return (
     <article className="story">
       <section className="intro">
@@ -31,23 +75,9 @@ export function About({ video }: { video?: { mp4?: string; webm?: string; captio
           <p>
             MandateGuard checks what your assistant finds against the rules you set. You decide whether to buy.
           </p>
-          <button
-            className="mbtn primary"
-            onClick={() => {
-              document
-                .getElementById('demo')
-                ?.scrollIntoView({
-                  block: 'center',
-                  behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
-                });
-              if (!video) {
-                setTime(0);
-                setPlaying(true);
-              }
-            }}
-          >
+          <button className="mbtn primary" onClick={startDemo}>
             <Play />
-            {video ? 'Watch the demo' : 'Watch the 15-second demo'}
+            {mediaFailed ? 'Play the interactive walkthrough' : 'Watch the 15-second demo'}
           </button>
         </div>
         <svg
@@ -89,69 +119,98 @@ export function About({ video }: { video?: { mp4?: string; webm?: string; captio
           list a different seller. An assistant can miss the difference.
         </p>
       </section>
-      {video ? (
-        <section id="demo">
-          <h2>Watch how it works</h2>
-          <video controls playsInline preload="metadata" aria-label="MandateGuard demonstration">
-            {video.webm && <source src={video.webm} type="video/webm" />}
-            {video.mp4 && <source src={video.mp4} type="video/mp4" />}
-            <track src={video.captions} kind="captions" srcLang="en" label="English" />
-          </video>
-        </section>
-      ) : (
-        <section id="demo">
-          <div>
-            <h2>One request, three checks</h2>
-            <p>Follow a sample purchase in 15 seconds.</p>
-            <div className="bar">
-              <button
-                className="mbtn"
-                onClick={() => {
-                  if (time === 15) setTime(0);
-                  setPlaying(!play);
-                }}
-              >
-                {play ? <Pause /> : <Play />}
-                {play ? 'Pause' : time === 15 ? 'Replay' : 'Play'}
-              </button>
-              <input
-                type="range"
-                aria-label="Demo seconds"
-                min="0"
-                max="15"
-                value={time}
-                onChange={(e) => setTime(+e.target.value)}
-              />
-              <span>{time}s / 15s</span>
-            </div>
-          </div>
-          <div className="receipt" key={stage}>
-            <Mouse />
-            <h3>{['Your rules', 'Listing checked', 'Approval blocked'][stage]}</h3>
-            <Facts
-              rows={
-                [
-                  [
-                    ['Wireless mouse', '1 item'],
-                    ['Total limit', '$25.00'],
-                    ['Add-ons', 'Excluded'],
-                  ],
-                  [
-                    ['Arc mouse', '$21.25'],
-                    ['Warranty', '+$6.00'],
-                    ['Total', '$27.25'],
-                  ],
-                  [
-                    ['Over budget', '$2.25'],
-                    ['Warranty', 'Excluded'],
-                    ['Payment', 'Stopped'],
-                  ],
-                ][stage] as Fact[]
-              }
-            />
-          </div>
+      {video && media && (
+        <section id="demo" className="about-demo-video" aria-labelledby="about-video-title">
+          <h2 id="about-video-title">Watch how it works</h2>
+          {mediaFailed ? (
+            <p role="status">The video is unavailable. The interactive walkthrough is just below.</p>
+          ) : (
+            <video
+              ref={player}
+              className={usePortrait ? 'portrait' : undefined}
+              src={media.src}
+              poster={media.poster}
+              controls
+              playsInline
+              preload="none"
+              tabIndex={0}
+              aria-label="MandateGuard 15-second demo"
+              onPlay={() => setStartedInPortrait(usePortrait)}
+              onError={(event) => {
+                setMediaFailed(true);
+                if (document.activeElement === event.currentTarget) {
+                  walkthrough.current?.focus();
+                }
+              }}
+            >
+              <track src={video.captions} kind="captions" srcLang="en" label="English" />
+            </video>
+          )}
+          <details>
+            <summary>Video transcript</summary>
+            <p>
+              A shopper types “Wireless mouse under $25” and excludes add-ons. Over upbeat music, a $21.25
+              mouse appears with a $6 warranty, bringing the total to $27.25. MandateGuard blocks approval
+              because the warranty is excluded and the total is $2.25 over budget. The video ends with
+              “Let AI shop. Keep the final say.”
+            </p>
+          </details>
         </section>
       )}
+      <section id={video ? 'walkthrough' : 'demo'} aria-labelledby="walkthrough-title">
+        <div>
+          <h2 id="walkthrough-title" ref={walkthrough} tabIndex={-1}>
+            One request, three checks
+          </h2>
+          <p>Follow a sample purchase in 15 seconds.</p>
+          <div className="bar">
+            <button
+              className="mbtn"
+              onClick={() => {
+                if (time === 15) setTime(0);
+                setPlaying(!play);
+              }}
+            >
+              {play ? <Pause /> : <Play />}
+              {play ? 'Pause' : time === 15 ? 'Replay' : 'Play'}
+            </button>
+            <input
+              type="range"
+              aria-label="Demo seconds"
+              min="0"
+              max="15"
+              value={time}
+              onChange={(e) => setTime(+e.target.value)}
+            />
+            <span>{time}s / 15s</span>
+          </div>
+        </div>
+        <div className="receipt" key={stage}>
+          <Mouse />
+          <h3>{['Your rules', 'Listing checked', 'Approval blocked'][stage]}</h3>
+          <Facts
+            rows={
+              [
+                [
+                  ['Wireless mouse', '1 item'],
+                  ['Total limit', '$25.00'],
+                  ['Add-ons', 'Excluded'],
+                ],
+                [
+                  ['Arc mouse', '$21.25'],
+                  ['Warranty', '+$6.00'],
+                  ['Total', '$27.25'],
+                ],
+                [
+                  ['Over budget', '$2.25'],
+                  ['Warranty', 'Excluded'],
+                  ['Payment', 'Stopped'],
+                ],
+              ][stage] as Fact[]
+            }
+          />
+        </div>
+      </section>
       {[
         [
           'Who sets the rules?',

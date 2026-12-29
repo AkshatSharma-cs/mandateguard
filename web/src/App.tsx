@@ -7,6 +7,14 @@ import './pages/workbench.css';
 import { LockKeyhole, Clock } from 'lucide-react';
 import { About, Guide } from './pages/About';
 import { Shop } from './pages/Shop';
+
+const mediaBase = import.meta.env.BASE_URL + 'media/';
+const aboutVideo = {
+  wide: { src: mediaBase + 'MandateGuard-15s-wide.mp4', poster: mediaBase + 'wide.jpg' },
+  portrait: { src: mediaBase + 'MandateGuard-15s-social.mp4', poster: mediaBase + 'social.jpg' },
+  captions: mediaBase + 'mandateguard.en.vtt',
+};
+
 // Strip provider query parameters before rendering. Only the server determines payment status.
 const returned = new URLSearchParams(location.search);
 const action = returned.get('payment');
@@ -187,7 +195,7 @@ export default function App() {
   ) : hash.startsWith('#/audit') ? (
     <Activity />
   ) : hash === '#/about' ? (
-    <About />
+    <About video={aboutVideo} />
   ) : hash === '#how' ? (
     <Guide />
   ) : (
