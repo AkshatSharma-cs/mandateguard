@@ -1,32 +1,6 @@
-.about { color: #101521; }
-.about section { padding-block: clamp(2rem, 6vw, 5rem); border-bottom: 1px solid #dce4ef; }
-.about h1 { font-size: clamp(2.25rem, 5.3vw, 4.5rem); line-height: 1.03; max-width: 13ch; letter-spacing: -.04em; margin: 0 0 1rem; }
-.about-hero .actions { margin-top: 1.15rem; }
-.about h2 { font-size: clamp(1.45rem, 3vw, 2.25rem); margin: 0 0 1rem; }
-.about p { max-width: 63ch; line-height: 1.6; }
-.about-hero, .about-why { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-items: center; gap: clamp(1.5rem, 5vw, 4rem); }
-.about-media { aspect-ratio: 16/9; margin: 0; background: #e9f0fb; border: 1px solid #d3e0f3; display: grid; place-items: center; border-radius: 12px; }
-.about-media video { width: 100%; height: 100%; object-fit: contain; }
-.about-example { width: 83%; padding: clamp(.7rem,2vw,1.4rem); border-radius: 8px; background: #fff; color: #102853; }
-.about-example ol { margin: .4rem 0 0; padding: 0; list-style: none; }
-.about-example li { display: flex; align-items: center; gap: .5rem; padding: .4rem 0; border-top: 1px solid #e3ebf7; animation: walkthrough .5s both; }
-.about-example li:nth-child(2) { animation-delay: .25s; }
-.about-example li:nth-child(3) { animation-delay: .5s; }
-@keyframes walkthrough { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-.about-illustration { margin: 0; padding: 1.2rem; border-left: 3px solid #234e99; background: #f4f7fc; }
-.about-illustration dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem 1rem; margin-top: .6rem; }
-.about dd { margin: 0; }
-.about-benefits, .about-steps { padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 1.25rem; }
-.about-benefits dt, .about-steps li { color: #102853; font-weight: 600; }
-.about-benefits dd { margin-top: .45rem; }
-.about-steps { grid-template-columns: repeat(5,minmax(0,1fr)); }
-.about-steps li { display: grid; gap: .6rem; }
-.about-final { text-align: center; }
 .guest-note { padding-block: .7rem; color: #34435a; font-size: .9rem; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; }
 .guest-note a { color: #153a82; text-decoration: underline; }
-@media(max-width: 660px) { .about-hero,.about-why,.about-benefits { grid-template-columns: 1fr; } .about-steps { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media(max-width: 600px) { .guest-note { padding-block: .35rem; gap: .15rem .75rem; line-height: 1.35; } .guest-note span { flex-basis: 100%; } .guest-note a { min-height: 32px; display: inline-flex; align-items: center; } }
-@media(prefers-reduced-motion: reduce) { .about-example li { animation: none; } }
 
 .activity { max-width: 1060px; }
 .activity-filters { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) minmax(0,1.5fr); gap: .85rem; margin: 1.5rem 0 2rem; }

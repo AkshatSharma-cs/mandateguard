@@ -98,7 +98,7 @@ async (page, folder) => {
   await capture('guest-landing');
   await page.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'About',exact:true}).press('Enter');
   await page.getByRole('heading',{name:'Let AI shop. Keep the final say.'}).waitFor();
-  assert(await page.locator('.receipt').first().evaluate(e=>getComputedStyle(e).animationName==='none'),'reduced motion');
+  assert(await page.locator('.about-shield .shield-rise').first().evaluate(e=>getComputedStyle(e).animationName==='none'),'reduced motion');
   await capture('about');
   await page.goBack();
   await page.getByRole('heading',{name:'What are you looking for?'}).waitFor();
