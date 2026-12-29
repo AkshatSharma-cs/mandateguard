@@ -1,104 +1,127 @@
 # MandateGuard
 
-MandateGuard is an authorization gateway for AI shopping agents: **AI proposes. MandateGuard validates. You authorize. PayPal executes.** It checks proposed purchases against shopper-confirmed limits, treats seller-provided text as untrusted, and verifies the exact PayPal Sandbox order before capture.
+**Let AI shop. Keep the final say.**
 
-## Why it exists
+MandateGuard is a purchase authorization gateway for AI shopping. Search across stores, compare offers and set the rules an assistant must follow. MandateGuard checks the evidence and explains what qualifies for your approval, what is blocked and what needs more evidence.
 
-Shopping agents can misunderstand a request, be manipulated by text embedded in a product listing, or propose a cart that exceeds the shopper's limits. MandateGuard inserts a reviewable policy boundary between an agent's proposal and payment.
+[Try the live app](https://mandateguard-demo-f3i9.onrender.com/app/) · [Play the 15-second demo](https://mandateguard-demo-f3i9.onrender.com/app/media/MandateGuard-15s-wide.mp4) · [How it works](#how-it-works)
+
+[![Play the 15-second MandateGuard demo about a wireless mouse with a $25 limit](web/public/media/wide.jpg)](https://mandateguard-demo-f3i9.onrender.com/app/media/MandateGuard-15s-wide.mp4)
+
+**Why block a $21.25 mouse with a $25 budget?** The shopper excludes add-ons. A $6 warranty breaks that rule and raises the total to $27.25. MandateGuard blocks approval and explains both reasons. An assistant can propose the offer, but only the shopper can authorize it.
+
+## Try it in a minute
+
+1. Open Shop and search for **Wireless mouse under $20**. [Open Shop](https://mandateguard-demo-f3i9.onrender.com/app/)
+2. Compare up to three offers, check seller and price evidence, or filter by retailer.
+3. Open **Mandates** to review and confirm a shopping request. Use **Activity** to inspect recorded decisions. Mandates and Activity support temporary guest sessions.
 
 ## How it works
 
-```text
-Shopper confirms limits -> Agent proposes -> MandateGuard evaluates
-                                             |
-                         Audit trail <- Decision and evidence
-                                             |
-                       Shopper approves PayPal Sandbox order
-                                             |
-                          Server verifies order before capture
+A **mandate** is a set of purchasing rules confirmed by the shopper. For example, “under $20” excludes $20.00, while “up to $20” includes it. An item-price limit and a shipping-inclusive total limit answer different questions.
+
+```mermaid
+flowchart TD
+    UI["React and TypeScript frontend"] --> API
+    subgraph Backend["Node.js and Express backend"]
+        API["Application API"] --> Discovery["Product discovery"]
+        API --> Mandate["Shopper-confirmed mandate"]
+        Discovery --> Evidence["Evidence normalization"]
+        Evidence --> Policy["Deterministic authorization engine"]
+        Mandate --> Policy
+        Policy -->|"Eligible offer + shopper approval"| Snapshot["Signed approval snapshot"]
+        Policy --> Audit["Audit and reconciliation"]
+    end
+    Discovery <--> Channel3["Channel3"]
+    Discovery <-.-> Shopify["Optional Shopify integration"]
+    Snapshot --> DB[("PostgreSQL persistence")]
+    Snapshot -.-> PayPal["Optional PayPal Sandbox checkout"]
+    PayPal -.->|"Payment outcomes and verified webhooks"| Audit
+    Audit --> DB
 ```
 
-Shoppers can use standing preferences or create a task-specific mandate. Listing extraction runs in an isolated, no-tools model step; extracted seller instructions are evidence, never authority. A deterministic policy engine checks price, seller/domain, category, quantity, bundles, add-ons, currency, freshness, and duplicates. The buyer reviews the result before any controlled checkout.
+| Stage | What MandateGuard checks |
+| --- | --- |
+| Discovery | Product relevance, retailer restrictions, price and availability. A search match alone cannot authorize a purchase. |
+| Evidence | Track field-level provenance and flag stale, missing or conflicting evidence. Listing extraction runs in a no-tools model step. |
+| Decision | Evaluate the proposed terms and return a match, a block or a request for more evidence. |
+| Approval | Bind the shopper’s consent to the reviewed offer. Changed terms require another check. |
 
-## Checkout boundary
+## Engineering highlights
 
-The integrated checkout uses PayPal Sandbox only. Demo-store orders are sandbox orders and do not represent a real purchase or shipment. An allowed external listing can also create a clearly disclosed sandbox simulation: MandateGuard does not buy from that retailer and no real money moves. **Open at store** is a separate handoff; MandateGuard does not control or verify an external retailer's checkout.
+- **Deterministic authorization.** The policy engine makes the decision from shopper-confirmed rules and evidence. Model output can contribute evidence and has no authority to grant approval.
+- **Merchant and seller verification.** Verify the merchant website and the seller separately. A marketplace listing may come from a third-party seller with different trust evidence.
+- **Single-use purchase approvals.** An immutable, signed snapshot binds the approval to the exact offer and mandate version. Checkout revalidates both before reserving the approval.
+- **Concurrency-safe payment reservations.** PostgreSQL transactions reserve work atomically, and stable idempotency keys protect retries from duplicate payment requests.
+- **Webhook reconciliation.** Verify incoming PayPal webhooks, deduplicate by event ID and reconcile uncertain outcomes against provider state.
+- **Hash-linked audit history.** Each event links to the previous event in its chain so changes or gaps can be detected. Application and registry administration events are tracked separately.
 
-## Features
+## Security and reliability
 
-- Confirmed standing profiles and task mandates with explicit limits.
-- Channel3 marketplace discovery, with optional curated demo listings.
-- Quarantined listing analysis and deterministic policy decisions with reasons and rule evidence.
-- Up to three allowed alternatives evaluated under the same mandate.
-- Manifest V3 browser companion for checking a product page against the default profile.
-- PayPal Sandbox Orders API, PayPal JavaScript SDK approval, and server-side order verification before capture.
-- Append-only, hash-chained audit events and replayable security demonstrations.
+- **Guest access** uses temporary, server-side sessions with a 12-hour limit. Expiry ends access. Financial and audit records may be retained.
+- **Account protection** includes scrypt password hashing, hashed session tokens, HttpOnly session cookies, CSRF checks and rate limiting.
 
-## Technology
+## Availability
 
-Node.js 20+, Express, PostgreSQL (`pg`), Zod, React 19, TypeScript, Vite, Tailwind CSS v4, Motion, and a Manifest V3 browser extension in JavaScript. SQLite is retained only for the offline legacy export tool. LLM REST adapters support Gemini and Anthropic, as well as fixture replay. PayPal uses OAuth 2.0 and Orders v2.
+| Status | Scope |
+| --- | --- |
+| Implemented | Product comparison, shopper-confirmed mandates, policy evaluation, approval and audit history. The PostgreSQL migration is complete. |
+| Public on Render | The app uses Neon PostgreSQL, live Channel3 discovery and replay-mode LLM configuration. Public payment execution is disabled. **Open at store** hands the shopper to the retailer. MandateGuard does not execute external merchant purchases. |
+| Independently verified locally | PayPal Sandbox with a controlled $14.99 order. Sandbox transfers no real funds and ships no goods. |
+| Optional integrations | Shopify catalog authentication is implemented and disabled in production. Direct Amazon API access is unconfirmed. Model providers and controlled demo inventory can be configured locally. |
+| Planned | Public release of the Manifest V3 browser companion. An unpacked local prototype is available. [Browser companion](extension/README.md) |
 
-## Run locally
+## Stack
 
-1. Install dependencies: `npm install` and ensure PostgreSQL is running. Create an empty database named `mandateguard` (or choose another database URL).
-2. Copy `.env.example` to `.env`, set `DATABASE_URL` to the local PostgreSQL connection string, and keep `PGSSLMODE=disable` for a local server. Hosted production databases must use `PGSSLMODE=verify-full`.
-3. Run `npm run migrate:pg` to initialize the schema. `npm start` also applies pending migrations before listening.
-4. `LLM_MODE=replay` is the default; replay needs matching fixtures. Configure an LLM provider and key for live parsing and extraction.
+| Layer | Technology |
+| --- | --- |
+| Web | React, TypeScript, Vite |
+| Backend | Node.js, Express, Zod |
+| Persistence | PostgreSQL, versioned migrations and separate runtime and administrative roles |
+| Discovery | Channel3 and an optional Shopify adapter |
+| Hosting | Render and Neon PostgreSQL |
 
-### LLM provider configuration
+## Local development
 
-Set `LLM_PROVIDER` to `gemini`, `anthropic`, `groq`, or `openai`. For live or record mode, set `LLM_API_KEY` and `LLM_MODEL` to a model supported by your provider account. Keep keys in the backend environment. Gemini uses generateContent, Anthropic uses Messages, and Groq and OpenAI use Chat Completions with JSON output. Model support for JSON mode and temperature varies by provider and model.
+Use Node.js 24, npm and a dedicated local PostgreSQL database. Install dependencies from the repository root.
 
-`LLM_MODE=live` makes requests, `record` also saves responses to local fixtures, and `replay` reads matching fixtures without contacting a provider. Optional fallback requires `LLM_FALLBACK_PROVIDER` and `LLM_FALLBACK_MODEL`, plus `LLM_FALLBACK_API_KEY` when using a different provider. Live fallback is attempted only after transient errors. Historical Gemini replay can also look up the former default fallback model.
-
-Run `node --test server/test/llm-adapters.test.js` for offline adapter tests. These use simulated responses and do not verify live provider availability.
-
-Run `node --test server/test/llm-reliability.test.js` for offline retry and timeout tests. Requests share a 30-second budget across providers. Transient network errors and HTTP 408, 429, 500, 502, 503 and 504 allow up to two attempts per provider. Retry-After delays above two seconds skip the retry. Permanent errors and malformed responses stop the request. Configured fallback is reported in backend logs.
-
-For an optional live smoke test, configure `LLM_MODE=live`, the provider, its supported model and its backend API key locally. Repeat for `gemini`, `anthropic`, `groq` and `openai` with the corresponding model and key. Run the following command from the repository root. It makes one small request and may incur provider charges.
-
-```powershell
-node --input-type=module -e "import {llmJson} from './server/src/llm/provider.js'; const r=await llmJson({system:'Return JSON with ok set to true',user:'ping'}); console.log(r.ok === true ? 'OK' : 'Unexpected response')"
+```sh
+npm ci
+npm --prefix web ci
+npm run test:offline
 ```
 
-Provider references include [Gemini](https://ai.google.dev/api/generate-content), [Anthropic](https://docs.anthropic.com/en/api/messages), [Groq](https://console.groq.com/docs/api-reference) and [OpenAI](https://platform.openai.com/docs/api-reference/chat/create). Availability and parameter support depend on the selected model.
-5. For live marketplace search, set `CHANNEL3_API_KEY`. Set `INCLUDE_DEMO_LISTINGS=true` only when you want curated demo listings available.
-6. To exercise payment, configure a PayPal developer Sandbox app and buyer account, then set `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, and `PAYPAL_BUSINESS_EMAIL`.
-7. Build the web console with `npm run build:demo`, then run `npm start`; or run backend and Vite together with `npm run dev`.
-8. Open `http://localhost:3000/app/` after the build, or `http://localhost:5173/app/` in development. Register a personal account, then create and confirm a profile before running a protected search. To allow the sample demo-store product, include `acme.localhost` in approved websites.
+Copy `.env.example` to a private `.env` if one does not already exist. Set `DATABASE_URL` to the local database, `PGSSLMODE=disable` for local PostgreSQL without TLS, and `APP_BASE_URL=http://localhost:5173` for Vite. Configure the approval signing settings and use `LLM_MODE=replay` for offline model fixtures. Keep API keys on the server. Live product search requires a provider key and can consume credits. [Environment template](.env.example) · [Provider setup and troubleshooting](docs/provider-configuration.md)
 
-Authentication uses server-side PostgreSQL sessions. Passwords are scrypt hashed; session cookies are HttpOnly, SameSite=Lax, Secure in production, and expire after seven days. State-changing authenticated requests require the CSRF cookie/header pair. Personal workspace ownership is applied by the database helpers using the authenticated request context. Authentication and direct API isolation are not optional frontend checks.
+Apply migrations with the migration owner using `npm run migrate:pg`. Apply the role grants for your database roles, then set `DATABASE_URL` to the restricted runtime login and `MIGRATE_ON_START=false` for the app. Hosted production requires verified TLS. [Role grants](scripts/registry-grants.sql) · [Windows demo](docs/local-demo.md) · [Hosted settings](docs/refinement-batch-3.md)
 
-## Demo deployment
-
-The Render Blueprint requires an externally provisioned PostgreSQL connection supplied as the secret `DATABASE_URL`; it does not create paid or free database infrastructure. Configure Sandbox PayPal only. `DEMO_MODE=true` is a demo disclosure/workspace setting and does not enable SQLite. The server refuses production startup without PostgreSQL and requires verified TLS. Review Render's current service and database pricing before provisioning; no deployment is claimed by this repository. See [architecture and migration notes](docs/architecture.md).
-
-## Browser companion
-
-Load the `extension/` directory unpacked from `chrome://extensions` or `edge://extensions` with Developer mode enabled. The extension reads product details from the active tab only after you open it and review the extracted fields. It does not submit purchases; it opens MandateGuard for review and sandbox approval. See [extension/README.md](extension/README.md).
-
-## Tests and security suite
-
-Run database-free tests with `npm run test:offline`. The `npm run test:unit` command also runs the legacy SQLite export fixture, which writes temporary database files. Run `npm run test:discovery` to verify that every server test suite is assigned exactly once. PostgreSQL integration tests require a dedicated database whose name includes a standalone `test` marker (for example `mandateguard_test`); the runner creates and drops a uniquely named schema inside that database, never truncates it, and refuses production mode or a mismatched database identity. It requires the explicit `TEST_DATABASE_URL` variable and does not fall back to `DATABASE_URL`.
-
-```powershell
-$env:TEST_DATABASE_URL = 'postgresql://mandateguard:password@localhost:5432/mandateguard_test'
-$env:PGSSLMODE = 'disable'
-npm run test:integration
-npm test  # unit suite, then required PostgreSQL integration suite
+```sh
+npm run dev
 ```
 
-The integration command fails immediately if the test URL is missing or PostgreSQL cannot be reached. SQLite legacy export requires the development dependency `better-sqlite3`; export creates a separate backup and does not alter the source. The importer is validated by the PostgreSQL integration suite and writes only to `legacy_archive` with ownership unmapped. Run the attack demonstration in replay mode with `LLM_MODE=replay npm run attacks`; matching fixtures are needed for meaningful replay coverage. Missing fixtures fail closed. See [attacks/RESULTS.md](attacks/RESULTS.md) for the recorded run and its settings.
+Open the local web app. To serve a production build locally, set `APP_BASE_URL=http://localhost:3000`, run `npm run build:web` and then `npm start`. [Vite development app](http://localhost:5173/app/) · [Locally served build](http://localhost:3000/app/)
 
-## API and project docs
+## Verification
 
-- [Merchant integration quickstart](docs/INTEGRATION.md)
-- [API reference](docs/API.md) and [OpenAPI contract](docs/openapi.yaml)
+- **Unit tests.** The Batch 3 release run recorded **400 passing unit tests** with zero failures.
+- **Browser assertions.** Media release verification exercised About playback, Shop and workspace behavior in Chrome using fixture-backed application responses.
+- **Fixture replays.** Batch 3 verification replayed five previously recorded Channel3 responses offline. [Batch 3 verification notes](docs/refinement-batch-3.md#verification-and-release)
 
-## Limitations
+| Command | Scope |
+| --- | --- |
+| `npm run test:discovery` | Check server suite registration |
+| `npm run test:offline` | Offline regression tests |
+| `npm run test:unit` | Unit tests including legacy SQLite coverage |
+| `npm run test:integration` | PostgreSQL integration tests using a dedicated `TEST_DATABASE_URL` |
+| `npm --prefix web exec -- tsc -p web/tsconfig.json` | Frontend TypeScript validation from the repository root |
+| `npm run build:web` | Production frontend build |
 
-The integrated payment path is Sandbox only. Marketplace coverage depends on Channel3 and retailer offers, and external price or availability may change. Page evaluation checks what the page claims; it does not control the retailer's checkout. The comparison agent can vary between runs, and the security suite is demonstrative rather than a general security evaluation. PostgreSQL persistence and production deployment remain unimplemented. Usage-based API pricing is a hypothesis, not a validated business model.
+For integration tests, set `TEST_DATABASE_URL` explicitly to a dedicated database with a standalone `test` marker, such as `mandateguard_test`. The runner checks database identity and creates and drops an isolated schema. `npm test` runs the unit suite followed by the PostgreSQL integration suite. The legacy SQLite tools are limited to backup/export and explicit import into the isolated PostgreSQL archive. [Database operations and archive](docs/architecture.md#legacy-sqlite-archive)
+
+## Further reading
+
+[API reference](docs/API.md) · [OpenAPI contract](docs/openapi.yaml) · [Merchant integration](docs/INTEGRATION.md) · [Registry administration](docs/registry-administration.md) · [Recorded security demonstrations](attacks/RESULTS.md)
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE)
